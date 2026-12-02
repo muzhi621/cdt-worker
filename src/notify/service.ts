@@ -57,10 +57,88 @@ export function activeChannels(config: NotifyConfig): string[] {
   return channels;
 }
 
+// 状态三色球：纯文本通道里唯一能一眼分辨运行/停机/中间态的手段
+function statusDot(status: string): string {
+  if (/^Running$/i.test(status)) return '🟢';
+  if (/^Stopped$/i.test(status)) return '⚪';
+  return '🔵';
+}
+
+// 已在结构化块里单独成行的字段，不再作为尾部「补充字段」重复输出
+const BASE_FIELDS = new Set([
+  '机器名', '账号', '地区', '地域ID', '实例', '实例状态',
+  '已用流量', '流量上限', '剩余流量', '使用率', '当前流量',
+  '停机模式', '定时模式', '开机时间', '关机时间', '时间',
+  '账户余额', '使用金额',
+]);
+
+/**
+ * 默认正文（A6）：结构化实例块。
+ *
+ * 改造前是扁平的 `k: v` 逐行堆叠，10+ 个字段平铺，扫读时抓不到"哪台机器、现在什么状态、
+ * 流量到哪了"。改为「标题 → 身份 → 状态 → 关键指标 → 补充字段 → 摘要」的固定结构：
+ * 每台实例的信息顺序恒定，多台机器的告警放一起也能一眼对齐。
+ *
+ * 兼容性：只有用户**没填**自定义模板时才走到这里（见 renderTemplate），
+ * 填了模板的用户行为完全不变。
+ */
 function eventText(event: NotificationEvent): string {
-  let text = `[CDT Monitor] ${event.title}\n${event.summary}`;
-  for (const [k, v] of Object.entries(event.fields)) text += `\n${k}: ${v}`;
-  return text;
+  const f = event.fields;
+  const lines: string[] = [`【CDT Monitor】${event.title}`];
+
+  const name = (f['机器名'] || '').trim();
+  const ak = (f['账号'] || '').trim();
+  if (name || ak) lines.push([name, ak].filter(Boolean).join(' · '));
+
+  const status = (f['实例状态'] || '').trim();
+  if (status) lines.push(`${statusDot(status)} ${status}`);
+
+  const region = (f['地区'] || '').trim();
+  const regionId = (f['地域ID'] || '').trim();
+  if (region) lines.push(`地区　${region}${regionId ? `（${regionId}）` : ''}`);
+  const instance = (f['实例'] || '').trim();
+  if (instance) lines.push(`实例　${instance}`);
+
+  const used = (f['已用流量'] || '').trim();
+  const cap = (f['流量上限'] || '').trim();
+  const pct = (f['使用率'] || '').trim();
+  if (used || cap) {
+    lines.push(`流量　${used || '—'} / ${cap || '—'}${pct ? `（${pct}）` : ''}`);
+  }
+  const left = (f['剩余流量'] || '').trim();
+  if (left) lines.push(`剩余　${left}`);
+
+  const balance = (f['账户余额'] || '').trim();
+  const cost = (f['使用金额'] || '').trim();
+  if (balance || cost) {
+    lines.push([balance ? `余额 ${balance}` : '', cost ? `本月 ${cost}` : ''].filter(Boolean).join(' · '));
+  }
+
+  const shutdown = (f['停机模式'] || '').trim();
+  if (shutdown) lines.push(`停机　${shutdown}`);
+
+  const scheduleMode = (f['定时模式'] || '').trim();
+  if (scheduleMode) {
+    const start = (f['开机时间'] || '').trim();
+    const stop = (f['关机时间'] || '').trim();
+    lines.push(`定时　${scheduleMode}${start || stop ? ` ${start || '—'}–${stop || '—'}` : ''}`);
+  }
+
+  const at = (f['时间'] || '').trim();
+  if (at) lines.push(`时间　${at}`);
+
+  // 事件特有的补充字段（如「变化前状态」「设定阈值」），按原顺序追加
+  const extras = Object.entries(f).filter(([k, v]) => !BASE_FIELDS.has(k) && String(v ?? '').trim() !== '');
+  if (extras.length) {
+    lines.push('—');
+    for (const [k, v] of extras) lines.push(`${k}：${v}`);
+  }
+
+  if (event.summary) {
+    lines.push('—');
+    lines.push(event.summary);
+  }
+  return lines.join('\n');
 }
 
 /**
