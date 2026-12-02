@@ -260,7 +260,6 @@ const DEFAULT_SETTINGS_MAP: Record<SettingKey, [string, string]> = {
   notifyOnThreshold: ['notify_on_threshold', DEFAULT_CONFIG.notifyOnThreshold ? '1' : '0'],
   notifyOnKeepalive: ['notify_on_keepalive', DEFAULT_CONFIG.notifyOnKeepalive ? '1' : '0'],
   notifyOnDaily: ['notify_on_daily', DEFAULT_CONFIG.notifyOnDaily ? '1' : '0'],
-  notifyOnBalance: ['notify_on_balance', DEFAULT_CONFIG.notifyOnBalance ? '1' : '0'],
   monthlyBudget: ['monthly_budget', String(DEFAULT_CONFIG.monthlyBudget)],
 };
 

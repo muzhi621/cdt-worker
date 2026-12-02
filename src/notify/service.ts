@@ -24,6 +24,12 @@ export interface NotificationEvent {
   accountId: number;
   fields: Record<string, string>;
   createdAt: string;
+  /**
+   * 自带正文（可选）。用于「一条消息覆盖多个账号」的事件（如每日汇总日报）：
+   * 这类事件无法用单账号的 fields 结构表达，由产生方直接给最终文本。
+   * 存在时优先于自定义模板与默认结构化正文。
+   */
+  text?: string;
 }
 
 export interface NotifyConfig {
@@ -58,7 +64,7 @@ export function activeChannels(config: NotifyConfig): string[] {
 }
 
 // 状态三色球：纯文本通道里唯一能一眼分辨运行/停机/中间态的手段
-function statusDot(status: string): string {
+export function statusDot(status: string): string {
   if (/^Running$/i.test(status)) return '🟢';
   if (/^Stopped$/i.test(status)) return '⚪';
   return '🔵';
@@ -389,6 +395,42 @@ export interface EventBodies {
   telegramHtml?: string;
   /** 邮件 HTML（完整文档） */
   emailHtml?: string;
+}
+
+/**
+ * 生成一份事件的全部正文形态（B5）。
+ *
+ * 分工：
+ *  - text：所有通道的兜底，也是 Telegram 400 时降级用的文本；
+ *  - telegramHtml：仅用 Telegram 支持的标签子集（<b>），第一个标签必须成对闭合，
+ *    否则整条消息会被 400 拒收（A8 的降级路径兜底）；
+ *  - emailHtml：完整 HTML 文档，邮件客户端不认 Telegram 标签。
+ *
+ * 兼容性红线：用户填了自定义模板时**不做 HTML**，仍然只发纯文本。
+ * 原因：模板是用户自由文本，可能含 < > & 或 Telegram 不认识的标签，
+ * 强行包一层 HTML 会让原本能发的消息变成 400。
+ */
+export function buildBodies(config: NotifyConfig, event: NotificationEvent): EventBodies {
+  const custom = String(config.template?.body ?? '').trim();
+  const text = event.text ?? (custom ? renderTemplate(custom, event) : eventText(event));
+  // 日报等自带正文的事件仍可享受富文本；只有「用户自定义模板」保持纯文本
+  if (custom && !event.text) return { text };
+  return { text, telegramHtml: toTelegramHtml(text), emailHtml: toEmailHtml(event, text) };
+}
+
+/** 纯文本 → Telegram HTML：首行加粗，其余逐行转义（不改变原有换行结构） */
+export function toTelegramHtml(text: string): string {
+  const lines = String(text ?? '').split('\n');
+  if (lines.length === 0) return '';
+  const head = `<b>${escapeHtml(lines[0])}</b>`;
+  const rest = lines.slice(1).map((l) => escapeHtml(l)).join('\n');
+  return rest ? `${head}\n${rest}` : head;
+}
+
+/** 纯文本 → 邮件 HTML：保留换行与空格，避免把结构化正文压成一坨 */
+export function toEmailHtml(event: NotificationEvent, text: string): string {
+  const body = escapeHtml(text).replace(/\n/g, '<br>');
+  return `<!doctype html><html><body style="margin:0;background:#f2f2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#1c1c1e"><table width="100%"><tr><td align="center" style="padding:40px 20px"><table width="100%" style="max-width:560px;background:#ffffff;border:1px solid #e5e5ea;border-radius:24px"><tr><td style="padding:32px"><div style="font-size:11px;font-weight:800;letter-spacing:.16em;color:#6e6e73">CDT MONITOR</div><h1 style="font-size:22px;margin:10px 0 18px">${escapeHtml(event.title)}</h1><div style="font-size:14px;line-height:1.85;white-space:normal">${body}</div></td></tr></table></td></tr></table></body></html>`;
 }
 
 // 把事件发往所有已配置且启用的通道（only 指定时只发该通道），返回各通道结果（不抛错）

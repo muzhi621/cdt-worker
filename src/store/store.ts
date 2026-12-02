@@ -98,7 +98,6 @@ export interface Config {
   notifyOnThreshold: boolean; // 流量阈值告警（默认开，与历史行为一致）
   notifyOnKeepalive: boolean; // 保活启动（默认开，与历史行为一致）
   notifyOnDaily: boolean; // 每日汇总日报（新增事件，默认关）
-  notifyOnBalance: boolean; // 余额不足告警（新增事件，默认关）
   monthlyBudget: number; // 本月费用预算（0 = 不启用），仅用于面板超支预警，不触发停机
   logRetentionDays: number; // 日志保留天数，超期自动清理
   notifications: {
@@ -131,7 +130,6 @@ export const DEFAULT_CONFIG: Config = {
   notifyOnThreshold: true,
   notifyOnKeepalive: true,
   notifyOnDaily: false,
-  notifyOnBalance: false,
   monthlyBudget: 0,
   logRetentionDays: 30,
   notifications: {
@@ -392,7 +390,6 @@ export async function getConfig(env: Env): Promise<Config> {
   cfg.notifyOnThreshold = readBool('notify_on_threshold', DEFAULT_CONFIG.notifyOnThreshold);
   cfg.notifyOnKeepalive = readBool('notify_on_keepalive', DEFAULT_CONFIG.notifyOnKeepalive);
   cfg.notifyOnDaily = readBool('notify_on_daily', DEFAULT_CONFIG.notifyOnDaily);
-  cfg.notifyOnBalance = readBool('notify_on_balance', DEFAULT_CONFIG.notifyOnBalance);
   // 预算只做展示预警：允许 0（表示不启用），不允许负数（负数会让「any cost > 0」恒为超支）。
   // 不能用 clampInt：它 Math.round 到整数，会把 0.50 变成 1。
   cfg.monthlyBudget = (() => {

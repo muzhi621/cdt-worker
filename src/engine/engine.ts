@@ -5,7 +5,7 @@
 import type { Account } from '../provider/aliyun';
 import * as aliyun from '../provider/aliyun';
 import * as store from '../store/store';
-import { deliverEvent, hasActiveChannel, type NotificationEvent, type NotifyConfig } from '../notify/service';
+import { buildBodies, deliverEvent, hasActiveChannel, statusDot, type NotificationEvent, type NotifyConfig } from '../notify/service';
 import { newToken, type Env } from '../security/security';
 import { cyclePhase, dueWithin, intervalBucket, inTimeRange, localCycle, toZone, windowOver, zoneFields, type CyclePhase } from './time';
 
@@ -85,7 +85,7 @@ function transient(status: string): boolean {
 }
 
 /** 事件类型标识（B1）：与 newEvent 的 type 入参保持一致 */
-export type NotifyEventType = 'threshold' | 'keepalive' | 'status' | 'manual_control' | 'schedule' | 'daily' | 'balance';
+export type NotifyEventType = 'threshold' | 'keepalive' | 'status' | 'manual_control' | 'schedule' | 'daily';
 
 /**
  * 事件级通知开关（B1）：把「这类事件要不要发」收敛到一处判断。
@@ -105,7 +105,6 @@ export function shouldNotify(config: store.Config, type: NotifyEventType): boole
     case 'manual_control': return config.enableStatusChangeNotify;
     case 'schedule': return config.enableScheduleMail;
     case 'daily': return config.notifyOnDaily;
-    case 'balance': return config.notifyOnBalance;
     default: return true;
   }
 }
@@ -883,6 +882,111 @@ export async function summary(env: Env) {
   return result;
 }
 
+// 日报「今日已处理」的 isolate 内记忆：命中即零 D1 读；冷启动由 action_events 兜底。
+const dailyReportHandled = new Map<string, string>();
+
+/**
+ * 每日汇总日报（B2）。
+ *
+ * 触发方式：不改 Cron 表达式（运行中的 Worker 改不了），改为「到点判定 + 落库去重」。
+ * 只在配置时区 23:50–23:59 尝试——监控间隔通常 5 分钟，这段窗口必然覆盖至少一轮；
+ * 其余时段在时间判断处就返回，**零 D1 开销**。
+ *
+ * 去重三层（缺一层就会出现重复或漏发）：
+ *   ① isolate 内存 lastYmd —— 稳态零成本；
+ *   ② action_events 键 daily_report:{YYYYMMDD} —— 多 isolate / 冷启动不重复发；
+ *   ③ 生成失败时删键 —— 否则「键占了、消息没发」会整天不再重试。
+ */
+/** 日报触发窗口：配置时区 23:50–23:59（纯函数，便于单测边界） */
+export function isDailyReportWindow(hour: number, minute: number): boolean {
+  return hour === 23 && minute >= 50;
+}
+
+export async function maybeSendDailyReport(env: Env, config: store.Config): Promise<void> {
+  if (!shouldNotify(config, 'daily')) return;
+  const now = new Date();
+  const f = zoneFields(now, config.timezone);
+  if (!isDailyReportWindow(f.hour, f.minute)) return;
+  const p2 = (n: number) => String(n).padStart(2, '0');
+  const ymd = `${f.year}${p2(f.month)}${p2(f.day)}`;
+  if (dailyReportHandled.get(config.timezone) === ymd) return;
+
+  const key = `daily_report:${ymd}`;
+  const fresh = await store.recordActionEvent(env, key, 0, 'daily_report', 'attempting', '');
+  // 已有记录 = 其它 isolate 或更早一轮已处理 → 记进内存，后续本轮不再查库
+  if (!fresh) { dailyReportHandled.set(config.timezone, ymd); return; }
+
+  try {
+    // 账单走批量快照（D1 的 IN 查询只算 1 个 subrequest），与 summary 同一套缓存
+    const cycle = localCycle(now, config.timezone);
+    const snaps = config.enableBilling
+      ? await store.billingSnapshotMany<{ amount?: number; currency?: string; totalCost?: number }>(
+          env, config.accounts.map((a) => a.id), { balance: '', instance_bill: cycle }, 8760,
+        ).catch(() => new Map<number, Record<string, { hit: boolean; value?: { amount?: number; currency?: string; totalCost?: number } }>>())
+      : new Map<number, Record<string, { hit: boolean; value?: { amount?: number; currency?: string; totalCost?: number } }>>();
+
+    const lines: string[] = [`【CDT Monitor】每日汇总 ${f.year}-${p2(f.month)}-${p2(f.day)}`];
+    let sumUsed = 0;
+    let sumCap = 0;
+    let sumCost = 0;
+    let hasCost = false;
+    let currency = 'CNY';
+
+    for (const a of config.accounts) {
+      const pct = usagePercent(a.trafficUsed, a.maxTraffic);
+      sumUsed += a.trafficUsed;
+      sumCap += a.maxTraffic;
+      let balanceText = '';
+      let costText = '';
+      const snap = snaps.get(a.id);
+      if (snap?.balance?.hit && snap.balance.value) {
+        balanceText = `${snap.balance.value.amount} ${snap.balance.value.currency || ''}`.trim();
+        currency = snap.balance.value.currency || currency;
+      }
+      if (snap?.instance_bill?.hit && snap.instance_bill.value) {
+        costText = `¥${snap.instance_bill.value.totalCost}`;
+        sumCost += Number(snap.instance_bill.value.totalCost) || 0;
+        hasCost = true;
+      }
+      lines.push('—');
+      lines.push(`${a.remark || a.name || masked(a.accessKeyId)}（${REGION_NAMES[a.regionId] || a.regionId || '未知地区'}）`);
+      lines.push(`${statusDot(a.instanceStatus)} ${a.instanceStatus || 'Unknown'} · 流量 ${a.trafficUsed.toFixed(2)} / ${a.maxTraffic.toFixed(2)} GB（${pct.toFixed(1)}%）`);
+      const moneyPart = [costText ? `本月 ${costText}` : '', balanceText ? `余额 ${balanceText}` : ''].filter(Boolean).join(' · ');
+      if (moneyPart) lines.push(moneyPart);
+      if (a.scheduleEnabled) lines.push(`定时 ${a.cycleEnabled ? `每 ${a.cycleDays || 10} 天循环` : `${a.startTime || '08:00'}–${a.stopTime || '23:00'}`}`);
+      else if (a.cycleEnabled) lines.push(`循环 每 ${a.cycleDays || 10} 天交替`);
+    }
+
+    lines.push('—');
+    const totalPct = sumCap > 0 ? (sumUsed / sumCap) * 100 : 0;
+    lines.push(`合计　流量 ${sumUsed.toFixed(2)} / ${sumCap.toFixed(2)} GB（${totalPct.toFixed(1)}%）`);
+    if (hasCost) {
+      const budget = config.monthlyBudget > 0 ? ` / 预算 ¥${config.monthlyBudget}` : '';
+      lines.push(`费用　本月 ${currency === 'CNY' ? '¥' : ''}${sumCost.toFixed(2)}${budget}${config.monthlyBudget > 0 && sumCost > config.monthlyBudget ? '（已超预算）' : ''}`);
+    }
+
+    const text = lines.join('\n');
+    const event: NotificationEvent = {
+      id: newToken(18),
+      type: 'daily',
+      title: '每日汇总日报',
+      summary: text,
+      accountId: 0,
+      fields: {},
+      createdAt: now.toISOString(),
+      // 多账号日报无法用单账号 fields 表达，直接给最终正文
+      text,
+    };
+    await store.addOutbox(env, 'notify', event);
+    await store.addLog(env, 'info', `每日汇总日报已入队（${config.accounts.length} 个账号）`);
+    dailyReportHandled.set(config.timezone, ymd);
+  } catch (err) {
+    // 失败删键：否则今天再也不会重试，用户整天收不到日报
+    await store.deleteActionEvent(env, key);
+    await store.addLog(env, 'error', `每日汇总日报生成失败: ${err}`);
+  }
+}
+
 // 消费通知队列：把 outbox 中待发事件发往所有已配置通道
 // 全部通道成功 → sent；任一失败 → 5 分钟后重试，入队超 24 小时仍失败则放弃
 // 每次监控周期末尾调用一次（外部触发即消费节奏）
@@ -902,7 +1006,9 @@ export async function flushOutbox(env: Env, config: store.Config): Promise<void>
       await store.markOutboxSent(env, row.id); // 无法解析的脏数据直接丢弃
       continue;
     }
-    const results = await deliverEvent(config.notifications as unknown as NotifyConfig, event);
+    const notifyCfg = config.notifications as unknown as NotifyConfig;
+    // 双版本正文（B5）：纯文本 + Telegram HTML + 邮件 HTML。自定义模板时 buildBodies 只返回纯文本。
+    const results = await deliverEvent(notifyCfg, event, undefined, buildBodies(notifyCfg, event));
     const failures = results.filter((r) => !r.ok);
     const delivered = results.filter((r) => r.ok).map((r) => r.channel);
     const tag = `[${event.title} · 账号#${event.accountId}]`;

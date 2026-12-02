@@ -17,9 +17,8 @@ describe('默认值必须等于改造前行为', () => {
     expect(DEFAULT_CONFIG.notifyOnKeepalive).toBe(true);
   });
 
-  it('新增事件（日报 / 余额）默认关闭，不开即零行为变化', () => {
+  it('新增事件（日报）默认关闭，不开即零行为变化', () => {
     expect(DEFAULT_CONFIG.notifyOnDaily).toBe(false);
-    expect(DEFAULT_CONFIG.notifyOnBalance).toBe(false);
   });
 
   it('定时通知沿用 enableScheduleMail 的既有默认值（关闭）', () => {
@@ -50,17 +49,16 @@ describe('复用既有键，不建重复开关', () => {
 });
 
 describe('开关互相独立', () => {
-  const types: NotifyEventType[] = ['threshold', 'keepalive', 'daily', 'balance'];
+  const types: NotifyEventType[] = ['threshold', 'keepalive', 'daily'];
 
-  it.each(types)('单独关掉 %s 不影响其余三个', (t) => {
+  it.each(types)('单独关掉 %s 不影响其余两个', (t) => {
     const key = {
       threshold: 'notifyOnThreshold',
       keepalive: 'notifyOnKeepalive',
       daily: 'notifyOnDaily',
-      balance: 'notifyOnBalance',
-    }[t as 'threshold' | 'keepalive' | 'daily' | 'balance'] as keyof Config;
+    }[t as 'threshold' | 'keepalive' | 'daily'] as keyof Config;
 
-    const c = cfg({ [key]: true, notifyOnThreshold: true, notifyOnKeepalive: true, notifyOnDaily: true, notifyOnBalance: true } as Partial<Config>);
+    const c = cfg({ notifyOnThreshold: true, notifyOnKeepalive: true, notifyOnDaily: true } as Partial<Config>);
     expect(shouldNotify(c, t)).toBe(true);
 
     const off = { ...c, [key]: false } as Config;

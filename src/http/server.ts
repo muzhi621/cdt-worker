@@ -5,7 +5,7 @@
 import * as store from '../store/store';
 import * as engine from '../engine/engine';
 import { hashPassword, verifyPassword, constantTimeEqual, envPassword, newToken, tokenHash, type Env } from '../security/security';
-import { deliverEvent } from '../notify/service';
+import { buildBodies, deliverEvent } from '../notify/service';
 import { driverScript, installScript, uninstallScript } from '../engine/selfhost';
 import {
   isSourceStale, normalizeSource, TRIGGER_GAP_THRESHOLD_SEC, TRIGGER_LABELS, TRIGGER_SOURCES,
@@ -445,7 +445,6 @@ async function getConfig(ctx: Context): Promise<Response> {
     notifyOnThreshold: config.notifyOnThreshold,
     notifyOnKeepalive: config.notifyOnKeepalive,
     notifyOnDaily: config.notifyOnDaily,
-    notifyOnBalance: config.notifyOnBalance,
     monthlyBudget: config.monthlyBudget,
     logRetentionDays: config.logRetentionDays,
     // 每个通道用空对象兜底：即使 D1 里的旧配置缺某个通道键也不会抛错
@@ -591,7 +590,6 @@ async function saveConfig(ctx: Context): Promise<Response> {
     ['notify_on_threshold', b.notifyOnThreshold, b.notifyOnThreshold ? '1' : '0'],
     ['notify_on_keepalive', b.notifyOnKeepalive, b.notifyOnKeepalive ? '1' : '0'],
     ['notify_on_daily', b.notifyOnDaily, b.notifyOnDaily ? '1' : '0'],
-    ['notify_on_balance', b.notifyOnBalance, b.notifyOnBalance ? '1' : '0'],
   ];
   const settings: [string, string][] = [];
   for (const [key, present, value] of optionalSettings) {
@@ -931,7 +929,14 @@ async function notifyTestHandler(ctx: Context): Promise<Response> {
     fields,
     createdAt: new Date().toISOString(),
   };
-  const results = await deliverEvent(config.notifications as never, event as never, channel);
+  // 用真实正文形态测试：只有走 buildBodies，才能验证 Telegram HTML 是否会被 400 拒收、
+  // 邮件 HTML 在客户端是否正常渲染。此前测试只发纯文本，等于没测到实际投递格式。
+  const results = await deliverEvent(
+    config.notifications as never,
+    event as never,
+    channel,
+    buildBodies(config.notifications as never, event as never),
+  );
   if (channel && results.length === 0) return error('channel_not_enabled', '该通道未启用或未完整配置，请先保存', 400);
   if (results.length === 0) return error('no_channel', '尚未启用任何通知通道，请先开启并保存', 400);
   return json({ results });
@@ -1424,6 +1429,13 @@ export async function runMonitorCycle(
     }
   }
   // 槽位已在进入时原子抢占（tryAcquireMonitorSlot），无需再写 last_monitor_run
+  // 每日汇总日报：只有到点（配置时区 23:50+）才动作，其余时段零 D1 开销。
+  // 放在 flushOutbox 之前，让日报能在同一轮被投递出去。
+  try {
+    await engine.maybeSendDailyReport(env, config);
+  } catch (err) {
+    await store.addLog(env, 'error', `每日汇总处理异常: ${err}`);
+  }
   // 消费通知队列（失败自动重试，不影响监控主流程）
   try {
     await engine.flushOutbox(env, config);

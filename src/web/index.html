@@ -1840,6 +1840,12 @@
               </label>
             </div>
             <div class="field">
+              <label class="check" for="nt-ev-daily">
+                <input type="checkbox" id="nt-ev-daily" />
+                每日汇总日报（配置时区 23:50 发出）
+              </label>
+            </div>
+            <div class="field">
               <p class="hint" style="margin:0">
                 状态变化与手动开关机通知由「设置 → 状态变化通知」统一控制，不在此重复设开关。
               </p>
@@ -3830,6 +3836,7 @@
         $("nt-ev-threshold").checked = cfg.notifyOnThreshold !== false;
         $("nt-ev-keepalive").checked = cfg.notifyOnKeepalive !== false;
         $("nt-ev-schedule").checked = !!cfg.enableScheduleMail;
+        $("nt-ev-daily").checked = !!cfg.notifyOnDaily;
         $("nt-tg-enabled").checked = !!t.enabled;
         $("nt-tg-token").value = t.token || "";
         $("nt-tg-token").placeholder = t.tokenConfigured ? "已配置，留空保持不变" : "123456:ABC-DEF...";
@@ -3883,6 +3890,7 @@
             notifyOnThreshold: $("nt-ev-threshold").checked,
             notifyOnKeepalive: $("nt-ev-keepalive").checked,
             enableScheduleMail: $("nt-ev-schedule").checked,
+            notifyOnDaily: $("nt-ev-daily").checked,
           }),
         });
         toast(r.ok ? "通知配置已保存" : errText(r.data), r.ok ? "ok" : "err");
