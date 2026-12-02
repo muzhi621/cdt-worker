@@ -87,6 +87,7 @@ export interface Config {
   enableBilling: boolean;
   enableScheduleMail: boolean;
   enableStatusChangeNotify: boolean; // 实例状态 Running <-> Stopped 变化时发送通知
+  monthlyBudget: number; // 本月费用预算（0 = 不启用），仅用于面板超支预警，不触发停机
   logRetentionDays: number; // 日志保留天数，超期自动清理
   notifications: {
     telegram: { enabled: boolean; token: string; chatId: string; proxyType: string; proxyUrl: string };
@@ -113,6 +114,7 @@ export const DEFAULT_CONFIG: Config = {
   enableBilling: true,
   enableScheduleMail: false,
   enableStatusChangeNotify: true,
+  monthlyBudget: 0,
   logRetentionDays: 30,
   notifications: {
     telegram: { enabled: false, token: '', chatId: '', proxyType: 'none', proxyUrl: '' },
@@ -366,6 +368,14 @@ export async function getConfig(env: Env): Promise<Config> {
   cfg.enableStatusChangeNotify = map.has('enable_status_change_notify')
     ? map.get('enable_status_change_notify') === '1'
     : DEFAULT_CONFIG.enableStatusChangeNotify;
+  // 预算只做展示预警：允许 0（表示不启用），不允许负数（负数会让「any cost > 0」恒为超支）。
+  // 不能用 clampInt：它 Math.round 到整数，会把 0.50 变成 1。
+  cfg.monthlyBudget = (() => {
+    if (!map.has('monthly_budget')) return DEFAULT_CONFIG.monthlyBudget;
+    const n = Number(map.get('monthly_budget'));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(1_000_000, Math.round(n * 100) / 100);
+  })();
   cfg.logRetentionDays = map.has('log_retention_days')
     ? clampInt(map.get('log_retention_days'), 1, 365, DEFAULT_CONFIG.logRetentionDays)
     : DEFAULT_CONFIG.logRetentionDays;

@@ -729,6 +729,41 @@ export async function control(
 }
 
 // 汇总状态，等价 Summary()
+export type StopReason = '' | 'threshold' | 'cycle' | 'schedule' | 'unexpected' | 'manual';
+
+/**
+ * 停机原因（A1）：**纯展示派生**，不参与任何判定、不写库、不调阿里云。
+ *
+ * 为什么放后端算：判定依赖配置时区墙钟、定时窗口与循环相位；前端只有
+ * startTime/stopTime 字符串，重复实现必然与引擎语义漂移（P2-2 的教训）。
+ *
+ * 优先级说明：
+ *  - threshold 最优先——超限期间引擎明确禁止保活与循环开机把实例拉回来；
+ *  - cycle 看相位是否为「关机相位」；
+ *  - schedule 看当前是否落在每日窗口外；
+ *  - 到了这里说明「本该运行却停着」，保活开着即为意外停止，否则视为手动停机。
+ * 只对 Stopped 给原因，其余状态返回空串（中间态/运行态显示原因没有意义）。
+ */
+function deriveStopReason(
+  account: Account, config: store.Config, status: string, overThreshold: boolean, now: Date,
+): StopReason {
+  if (status !== StatusStopped) return '';
+  if (overThreshold) return 'threshold';
+  if (account.cycleEnabled) {
+    const phase = cyclePhase(
+      now, config.timezone, account.cycleAnchor, account.cycleDays, account.cycleStartOn !== false,
+    );
+    if (phase?.started && !phase.on) return 'cycle';
+  }
+  if (account.scheduleEnabled) {
+    const win = scheduleWindow(account);
+    const f = zoneFields(now, config.timezone);
+    const hhmm = `${String(f.hour).padStart(2, '0')}:${String(f.minute).padStart(2, '0')}`;
+    if (!inTimeRange(hhmm, win.start, win.stop)) return 'schedule';
+  }
+  return isKeepAliveOn(config, account) ? 'unexpected' : 'manual';
+}
+
 export async function summary(env: Env) {
   const config = await store.getConfig(env);
   const cycle = localCycle(new Date(), config.timezone); // 配置时区月份，与账单缓存键一致
@@ -743,6 +778,19 @@ export async function summary(env: Env) {
   const result = [];
   for (const account of config.accounts) {
     const percentage = usagePercent(account.trafficUsed, account.maxTraffic);
+    // 与引擎同源的窗口兜底（空串按 08:00/23:00 处理），避免前端自己拍默认值
+    const win = scheduleWindow(account);
+    const overThreshold = percentage >= config.trafficThreshold;
+    const nowForView = new Date();
+    // 当前循环相位的目标状态：null = 未启用或参数非法。前端据此画相位条，无需自己算时区。
+    const phaseNow = account.cycleEnabled
+      ? cyclePhase(nowForView, config.timezone, account.cycleAnchor, account.cycleDays, account.cycleStartOn !== false)
+      : null;
+    const cycleOn = phaseNow?.started ? phaseNow.on : null;
+    // 配置时区的墙钟分钟数：前端画运行窗口游标要用「配置时区」而不是浏览器时区，
+    // 否则用户人在东京看上海的实例，游标会偏 1~2 小时。由后端算好，前端只负责画。
+    const zf = zoneFields(nowForView, config.timezone);
+    const nowMinutes = zf.hour * 60 + zf.minute;
     // 账户余额 / 本月消费：读账单缓存（未开启账单则为 null）
     let balance: number | null = null;
     let cost: number | null = null;
@@ -764,17 +812,28 @@ export async function summary(env: Env) {
       total: account.maxTraffic,
       percentage,
       threshold: config.trafficThreshold,
-      overThreshold: percentage >= config.trafficThreshold,
+      overThreshold,
       updatedAt: account.updatedAt,
       regionId: account.regionId,
+      // 地域中文名（前端卡片展示用，避免前端再维护一份映射表）
+      regionName: REGION_NAMES[account.regionId] || account.regionId || '',
       instanceId: account.instanceId,
       shutdownMode: resolveShutdownMode(account, config),
       scheduleEnabled: account.scheduleEnabled,
+      // 有效开关机时刻（已做兜底）：前端画运行窗口时间轴直接用，不再二次兜底
+      startTime: win.start,
+      stopTime: win.stop,
+      nowMinutes,
+      // 停机原因与「当前循环相位目标」，均为纯展示派生字段
+      stopReason: deriveStopReason(account, config, account.instanceStatus, overThreshold, nowForView),
       // 「基准时间 + N 天循环开关机」：与每日定时互斥，前端据此展示与校验
       cycleEnabled: !!account.cycleEnabled,
       cycleAnchor: account.cycleAnchor || '',
       cycleDays: account.cycleDays || 10,
       cycleStartOn: account.cycleStartOn !== false,
+      cycleOn,
+      // 当前相位已进行到第几天（1..cycleDays），0 表示未生效；前端画相位进度条用
+      cyclePhaseDay: phaseNow?.started ? phaseNow.phaseDay : 0,
       // 保活开启时后端会拒绝手动关机（config.keepAlive && 账号级保活未关），
       // 前端据此禁用按钮并给出原因，避免"点了没反应"的困惑
       keepAliveBlocked: isKeepAliveOn(config, account),

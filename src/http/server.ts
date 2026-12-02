@@ -411,8 +411,15 @@ function setAuthCookies(response: Response, token: string, csrf: string, request
 }
 
 async function statusHandler(ctx: Context): Promise<Response> {
-  const accounts = await engine.summary(ctx.env);
-  return json({ accounts });
+  // 预算单独用 getSetting 读（1 次 D1，不解密 AK/SK），避免为了一个展示字段
+  // 再走一遍 getConfig（那会把全部账号的 AK/SK 解密一次）。
+  const [accounts, budgetRaw] = await Promise.all([
+    engine.summary(ctx.env),
+    store.getSetting(ctx.env, 'monthly_budget', '0').catch(() => '0'),
+  ]);
+  const budgetNum = Number(budgetRaw);
+  const monthlyBudget = Number.isFinite(budgetNum) && budgetNum > 0 ? Math.round(budgetNum * 100) / 100 : 0;
+  return json({ accounts, monthlyBudget });
 }
 
 async function widgetSummary(ctx: Context): Promise<Response> {
@@ -435,6 +442,7 @@ async function getConfig(ctx: Context): Promise<Response> {
     enableBilling: config.enableBilling,
     enableScheduleMail: config.enableScheduleMail,
     enableStatusChangeNotify: config.enableStatusChangeNotify,
+    monthlyBudget: config.monthlyBudget,
     logRetentionDays: config.logRetentionDays,
     // 每个通道用空对象兜底：即使 D1 里的旧配置缺某个通道键也不会抛错
     notifications: {
@@ -533,6 +541,16 @@ async function saveConfig(ctx: Context): Promise<Response> {
   if (monitorInterval === null) return error('invalid_input', '监控间隔必须在 1~1440 分钟之间', 400);
   const logRetentionDays = store.parseClampedNum(b.logRetentionDays, 1, 365, 30);
   if (logRetentionDays === null) return error('invalid_input', '日志保留天数必须在 1~365 之间', 400);
+  // 预算上限：0 = 不启用。不能复用 parseClampedNum —— 它 Math.round 到整数，
+  // 会把 0.50 的预算变成 1，而 CDT 场景下预算常常就是几毛钱（$0.50/月）。
+  let monthlyBudget: number | null = 0;
+  if (b.monthlyBudget !== undefined && b.monthlyBudget !== null && b.monthlyBudget !== '') {
+    const n = Number(b.monthlyBudget);
+    if (!Number.isFinite(n) || n < 0 || n > 1_000_000) {
+      return error('invalid_input', '月费用预算必须在 0~1000000 之间（0 表示不启用）', 400);
+    }
+    monthlyBudget = Math.round(n * 100) / 100;
+  }
 
   // 字符串白名单校验：这几个值会直接进分支判断或时区格式化，非法值常不报错（被 try/catch
   // 吞掉回退），只表现为「功能悄悄不对」——例如非法时区被 time.ts 回退到 UTC，会让
@@ -574,6 +592,10 @@ async function saveConfig(ctx: Context): Promise<Response> {
   // logRetentionDays 仅在显式传入时才写入，避免设置页保存时误重置
   if (b.logRetentionDays !== undefined) {
     settings.push(['log_retention_days', String(logRetentionDays)]);
+  }
+  // 预算同理：仅在显式传入时写入，且保留两位小数（0 = 不启用）
+  if (b.monthlyBudget !== undefined && monthlyBudget !== null) {
+    settings.push(['monthly_budget', String(monthlyBudget)]);
   }
   // 多条 settings 写入合并成一次 DB.batch（batch 只算 1 个 subrequest，逐个 run() 是 N 个）
   if (settings.length > 0) {

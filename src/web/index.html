@@ -353,6 +353,8 @@
       font-variant-numeric: tabular-nums;
     }
     .stat .v small { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 3px; }
+    /* 汇总卡副标题：承载「已停机 N 台 / 预算 ¥X」这类二级信息，避免再开一张卡 */
+    .stat .sub { margin-top: 5px; font-size: 11.5px; color: var(--muted); line-height: 1.4; }
     .stat.is-alert .v { color: var(--danger); }
     .stat.is-warn .v { color: var(--warning); }
     .stat.is-ok .v { color: var(--success); }
@@ -410,6 +412,54 @@
     }
     .acct-bill b { color: var(--text-2); font-weight: 650; }
     .acct-bill .sep { color: var(--border-strong); }
+
+    /* 状态徽章组：主状态 + 停机原因（A1） */
+    .acct-pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    /* 停机原因是「展示性」次级信息：比主状态淡一档，不抢视觉焦点 */
+    .pill.reason { color: var(--text-2); background: var(--surface-3); border-color: var(--border); font-weight: 600; }
+
+    /* 费用三列格（A3） */
+    .acct-cost { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+    .acct-cost > div {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: var(--r-sm); padding: 8px 10px; min-width: 0;
+    }
+    .acct-cost .ck { font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .acct-cost .cv {
+      margin-top: 3px; font-size: 14px; font-weight: 700; color: var(--text);
+      font-variant-numeric: tabular-nums; word-break: break-all;
+    }
+    .acct-cost .cv.muted { color: var(--muted); font-weight: 600; }
+
+    /* 运行窗口时间轴（A2） */
+    .win-row { margin-top: 12px; }
+    .win-meta {
+      display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+      font-size: 11.5px; color: var(--muted); margin-bottom: 5px;
+    }
+    .win-bar { position: relative; height: 8px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+    .win-bar > i { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--success) 60%, transparent); }
+    .win-bar > i.off { background: color-mix(in srgb, var(--border-strong) 50%, transparent); }
+    /* 当前时刻游标 */
+    .win-bar > b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--accent-strong); border-radius: 2px; }
+    .win-ticks {
+      display: flex; justify-content: space-between; margin-top: 3px;
+      font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+
+    /* 预算超支横幅（A5）：纯提示，不触发任何停机动作 */
+    .banner {
+      display: flex; align-items: flex-start; gap: 10px;
+      padding: 12px 14px; margin-bottom: 14px; border-radius: var(--r-md);
+      font-size: 13px; line-height: 1.55; border: 1px solid transparent;
+    }
+    .banner.warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, transparent); border-color: color-mix(in srgb, var(--warning) 32%, transparent); }
+    .banner.danger { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); border-color: color-mix(in srgb, var(--danger) 32%, transparent); }
+    .banner b { font-weight: 700; }
+    .banner .banner-x {
+      margin-left: auto; padding: 0 2px; cursor: pointer; opacity: .65;
+      background: none; border: 0; color: inherit; font-size: 16px; line-height: 1;
+    }
 
     .empty {
       min-height: 240px; display: flex; flex-direction: column;
@@ -853,8 +903,10 @@
       border: 1px solid var(--border); box-shadow: var(--shadow-lg);
       font-size: 13.5px; animation: rise 200ms var(--ease);
     }
-    .toast.ok { border-color: color-mix(in srgb, var(--success) 55%, transparent); }
-    .toast.err { border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+    /* Toast 语义色左边框（A10）：纯描边在小屏上不易分辨，加一条 4px 左边框后
+       成功/失败在余光里就能区分。保留原有 999px 胶囊描边。 */
+    .toast.ok { border-left: 4px solid var(--success); border-color: color-mix(in srgb, var(--success) 55%, transparent); }
+    .toast.err { border-left: 4px solid var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
     .skeleton {
       height: 12px; border-radius: 6px; margin: 8px 0;
       background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2));
@@ -871,6 +923,13 @@
       .auth-brand { display: none; }
       .auth-card { margin: 0 auto; }
       .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    /* 窄屏第二断点（A10，对齐参考面板的 560px）：汇总卡单列、费用格 3→2 列，
+       否则 360px 宽的手机上三列金额会被压成一堆换行。 */
+    @media (max-width: 560px) {
+      .stats { grid-template-columns: 1fr; }
+      .acct-cost { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .acct-foot { flex-wrap: wrap; }
     }
     @media (max-width: 720px) {
       .app { padding: 18px 14px calc(84px + env(safe-area-inset-bottom)); }
@@ -1053,6 +1112,8 @@
 
     <!-- 状态 -->
     <section id="tab-status" role="tabpanel" aria-label="状态" data-page-node-id="D9DDFzlIH2Zd6IerKK0e6t">
+      <!-- 预算超支预警（A5）：纯展示提示，不触发停机。预算为 0 或未超支时此容器为空。 -->
+      <div id="budget-banner"></div>
       <div class="stats" id="stats" data-page-node-id="hDibjqcZVw23QUxhDN8kQa"></div>
       <div class="card" data-page-node-id="DCVZ731IbaYJUG7dxBIXWr">
         <div class="card-head" data-page-node-id="kSlhEullfVCWo9KhGN8tDE">
@@ -1332,6 +1393,11 @@
                 <input type="checkbox" id="set-status-change-notify" />
                 状态变化通知（Running ↔ Stopped 切换时发送通知）
               </label>
+            </div>
+            <div class="field">
+              <label for="set-budget">月费用预算</label>
+              <input id="set-budget" class="control" type="number" min="0" max="1000000" step="0.01" placeholder="0" inputmode="decimal" />
+              <p class="hint">填 0 表示不启用。仅用于状态页「本月总消费」的<b>超支预警提示</b>，<b>不会</b>自动停机，不影响流量阈值策略。</p>
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px" data-page-node-id="SAVE-SETTINGS-ROW">
@@ -2712,10 +2778,114 @@
         return withSec ? hm + ":" + pad(d.getSeconds()) : hm;
       }
 
+      /* ---------- 面板展示辅助（A1/A2/A3） ----------
+       * 停机原因、运行窗口、费用格全部是「后端派生字段 → 前端纯渲染」，
+       * 前端不做任何时区/相位判断：时区换算与相位计算都在 engine.summary 里完成，
+       * 避免前端重复实现一套语义后与引擎漂移（历史上 P2-2 就是两处兜底不一致）。 */
+      const STOP_REASON = {
+        threshold: ["阈值停机", "流量已达告警阈值，引擎主动停机止损"],
+        cycle: ["循环关机", "「基准时间 + N 天循环」正处于关机相位"],
+        schedule: ["定时停机", "当前不在每日运行窗口内"],
+        unexpected: ["意外停止", "保活已开启，实例本应运行却处于停止态（下一轮会尝试拉起）"],
+        manual: ["手动停机", "保活未开启，视为手动关机"],
+      };
+
+      // 月度预算（0 = 不启用）：由 /api/v1/status 随账号一起返回，避免为了一个数字再拉配置
+      let BUDGET = 0;
+
+      function hhmmToMin(s) {
+        const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || "").trim());
+        if (!m) return null;
+        const v = Number(m[1]) * 60 + Number(m[2]);
+        return v >= 0 && v <= 1440 ? v : null;
+      }
+
+      // 24h 窗口拆段：跨天窗口（如 22:00–06:00）拆成 [22:00,24:00] + [00:00,06:00]
+      function windowSegments(start, stop) {
+        if (start === stop) return [[0, 1440]];
+        if (start < stop) return [[start, stop]];
+        return [[start, 1440], [0, stop]];
+      }
+
+      function barsFromSegments(segs) {
+        return segs.map(function (s) {
+          const left = (s[0] / 1440) * 100;
+          const width = ((s[1] - s[0]) / 1440) * 100;
+          return '<i style="left:' + left.toFixed(3) + "%;width:" + width.toFixed(3) + '%"></i>';
+        }).join("");
+      }
+
+      function renderWindow(a) {
+        const mode = a.shutdownMode === "StopCharging" ? "节省停机" : "普通停机";
+        // 循环开关机优先渲染（与引擎的互斥语义一致，两者不会同时为真）
+        if (a.cycleEnabled) {
+          const n = Math.max(1, Number(a.cycleDays) || 1);
+          const day = Math.max(0, Math.min(n, Number(a.cyclePhaseDay) || 0));
+          const known = a.cycleOn === true || a.cycleOn === false;
+          const onNow = a.cycleOn === true;
+          const progress = known ? (day / n) * 100 : 0;
+          return '<div class="win-row">' +
+            '<div class="win-meta"><span>循环开关机 · 每 ' + n + " 天交替</span><span>" +
+            (known ? "第 " + day + "/" + n + " 天 · " + (onNow ? "开机相位" : "关机相位") : "相位未生效") +
+            "</span></div>" +
+            '<div class="win-bar"><i class="' + (onNow ? "" : "off") + '" style="left:0;width:' + progress.toFixed(2) + '%"></i></div>' +
+            '<div class="win-ticks"><span>基准 ' + esc(a.cycleAnchor || "—") + "</span><span>" + esc(mode) + "</span></div></div>";
+        }
+        const start = hhmmToMin(a.startTime);
+        const stop = hhmmToMin(a.stopTime);
+        if (!a.scheduleEnabled || start === null || stop === null) {
+          return '<div class="win-row">' +
+            '<div class="win-meta"><span>未启用定时开关机</span><span>全天运行 · ' + esc(mode) + "</span></div>" +
+            '<div class="win-bar"><i class="off" style="left:0;width:100%"></i></div>' +
+            '<div class="win-ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div></div>';
+        }
+        const segs = barsFromSegments(windowSegments(start, stop));
+        const now = Number(a.nowMinutes);
+        const cursor = Number.isFinite(now)
+          ? '<b style="left:' + ((Math.max(0, Math.min(1440, now)) / 1440) * 100).toFixed(3) + '%"></b>'
+          : "";
+        return '<div class="win-row">' +
+          '<div class="win-meta"><span>运行窗口 ' + esc(a.startTime) + "–" + esc(a.stopTime) + "（每日定时）</span><span>" + esc(mode) + "</span></div>" +
+          '<div class="win-bar">' + segs + cursor + "</div>" +
+          '<div class="win-ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div></div>';
+      }
+
+      // 费用三列格：本月账单 / 账户余额 / 剩余流量（都来自已有字段，不做任何外推）
+      function renderCost(a) {
+        const cell = function (k, v, muted) {
+          return '<div><div class="ck">' + k + '</div><div class="cv' + (muted ? " muted" : "") + '">' + esc(v) + "</div></div>";
+        };
+        const used = Number(a.used) || 0;
+        const total = Number(a.total) || 0;
+        const left = Math.max(0, total - used).toFixed(1) + " GB";
+        const hasBill = a.balance != null || a.cost != null;
+        return '<div class="acct-cost">' +
+          cell("本月账单", hasBill ? fmtMoney(a.cost, a.currency) : "—", !hasBill) +
+          cell("账户余额", hasBill ? fmtMoney(a.balance, a.currency) : "—", !hasBill) +
+          cell("剩余流量", left, false) +
+          "</div>";
+      }
+
+      // 预算横幅：纯提示，不触发停机。预算 0 / 未开启账单 / 未超支时容器保持空。
+      function renderBudgetBanner(list, budget) {
+        const el = $("budget-banner");
+        if (!el) return;
+        const billed = list.filter(function (a) { return a.cost != null; });
+        const spent = billed.reduce(function (s, a) { return s + (Number(a.cost) || 0); }, 0);
+        if (!budget || budget <= 0 || !billed.length || spent <= budget) { el.innerHTML = ""; return; }
+        const cur = billed[0].currency || "CNY";
+        el.innerHTML = '<div class="banner warn"><div>' +
+          "<b>本月费用已超出预算</b>　已用 " + esc(fmtMoney(spent, cur)) + " / 预算 " + esc(fmtMoney(budget, cur)) +
+          "，超出 " + esc(fmtMoney(spent - budget, cur)) + "。<br>" +
+          '<span style="opacity:.85">建议缩短部分账号的运行窗口，或到「账号 → 配置」检查是否有实例异常运行。此提示仅用于提醒，不会自动停机。</span>' +
+          "</div></div>";
+      }
+
       async function loadStatus() {
         const r = await apiJson("/api/v1/status");
         const box = $("accounts-list");
         const list = (r.data && r.data.accounts) || [];
+        BUDGET = Number((r.data && r.data.monthlyBudget) || 0);
         if (!r.ok) {
           box.innerHTML = '<div class="empty"><h3>读取失败</h3><p>' + esc(errText(r.data)) + '</p></div>';
           return;
@@ -2740,20 +2910,23 @@
           const width = Math.max(2, Math.min(100, pct));
           const busy = ["Starting", "Stopping", "Pending", "Unknown"].indexOf(a.status) >= 0;
           const running = a.status === "Running";
-          // 余额 / 本月消费（带货币单位；未开启账单查询时不显示）
-          const hasBill = a.balance != null || a.cost != null;
-          const billLine = hasBill
-            ? '<div class="acct-bill">余额 <b>' + esc(fmtMoney(a.balance, a.currency)) + '</b>' +
-              '<span class="sep">·</span>本月 <b>' + esc(fmtMoney(a.cost, a.currency)) + '</b></div>'
-            : '<div class="acct-bill" style="color:var(--muted)">未开启账单查询（可在设置中启用）</div>';
+          // 停机原因徽章（A1）：只在 Stopped 且后端给出原因时追加
+          const reason = a.stopReason ? STOP_REASON[a.stopReason] : null;
+          const reasonPill = reason
+            ? '<span class="pill reason" title="' + esc(reason[1]) + '">' + esc(reason[0]) + "</span>"
+            : "";
+          // 地区 · 实例（AK 只放在 title 里，避免长串撑爆卡片标题行）
+          const meta = (a.regionName || a.regionId || "-") + (a.instanceId ? " · " + a.instanceId : "");
           return '<article class="acct" style="animation-delay:' + (i * 40) + 'ms">' +
             '<div class="acct-top"><div style="flex:1;min-width:0">' +
-            '<div class="acct-name">' + esc(a.name) + "</div>" +
-            '<div class="acct-meta">' + esc(a.account || "-") + "</div></div>" +
-            '<span class="' + pillCls + '"><span class="led"></span>' + esc(a.status || "-") + "</span></div>" +
+            '<div class="acct-name" title="AccessKey ID：' + esc(a.account || "-") + '">' + esc(a.name) + "</div>" +
+            '<div class="acct-meta">' + esc(meta) + "</div></div>" +
+            '<div class="acct-pills"><span class="' + pillCls + '"><span class="led"></span>' + esc(a.status || "-") + "</span>" +
+            reasonPill + "</div></div>" +
             '<div class="meter"><i class="' + lvl + '" style="width:' + width + '%"></i></div>' +
             '<div class="acct-stats"><span><b>' + esc(a.used) + "</b> / " + esc(a.total) + ' GB</span><span style="font-weight:600">' + pct.toFixed(1) + "%</span></div>" +
-            billLine +
+            renderCost(a) +
+            renderWindow(a) +
             '<div class="acct-foot"><span>阈值 ' + esc(a.threshold) + "% · 更新 " + fmtTime(a.updatedAt) + "</span>" +
             '<span class="pill ' + (a.keepAliveOn ? "kalive-on" : "kalive-off") + '" title="' +
               (a.keepAliveOn
@@ -2800,23 +2973,39 @@
       function renderStats(list, maxPct) {
         if (!list.length) {
           $("stats").innerHTML =
-            '<div class="stat"><div class="k">监控账号</div><div class="v">0</div></div>' +
-            '<div class="stat"><div class="k">运行中</div><div class="v">0</div></div>' +
+            '<div class="stat"><div class="k">在线实例</div><div class="v">0<small>/ 0 台</small></div></div>' +
             '<div class="stat"><div class="k">总流量</div><div class="v">0<small>GB</small></div></div>' +
-            '<div class="stat"><div class="k">流量水位</div><div class="v">—</div></div>';
+            '<div class="stat"><div class="k">流量水位</div><div class="v">—</div></div>' +
+            '<div class="stat"><div class="k">本月总消费</div><div class="v">—</div></div>';
+          renderBudgetBanner([], 0);
           return;
         }
         const running = list.filter((a) => a.status === "Running").length;
+        const stopped = list.filter((a) => a.status === "Stopped").length;
         const over = list.filter((a) => a.overThreshold).length;
         const used = list.reduce((s, a) => s + (Number(a.used) || 0), 0);
         const total = list.reduce((s, a) => s + (Number(a.total) || 0), 0);
         const rate = total > 0 ? (used / total) * 100 : 0;
         const lvl = maxPct >= 90 ? "is-alert" : (maxPct >= 80 || over ? "is-warn" : "is-ok");
+        // 金额只统计「有账单数据」的账号：未开启账单的 null 若当 0 参与求和，
+        // 会让总额看起来比实际低，用户据此判断预算会误判。
+        const billed = list.filter((a) => a.cost != null);
+        const spent = billed.reduce((s, a) => s + (Number(a.cost) || 0), 0);
+        const cur = billed.length ? (billed[0].currency || "CNY") : "CNY";
+        const budget = Number(BUDGET) || 0;
+        const moneySub = budget > 0
+          ? "预算 " + fmtMoney(budget, cur)
+          : (billed.length ? "未设预算" : "未开启账单查询");
         $("stats").innerHTML =
-          '<div class="stat"><div class="k">监控账号</div><div class="v">' + list.length + "</div></div>" +
-          '<div class="stat"><div class="k">运行中</div><div class="v">' + running + "</div></div>" +
-          '<div class="stat"><div class="k">总流量</div><div class="v">' + (total ? used.toFixed(1) : "0") + "<small>/ " + (total || 0) + " GB</small></div></div>" +
-          '<div class="stat ' + lvl + '"><div class="k">' + (over ? "超阈值账号" : "流量水位") + '</div><div class="v">' + (over ? over + " 个" : rate.toFixed(1) + "%") + "</div></div>";
+          '<div class="stat"><div class="k">在线实例</div><div class="v">' + running + "<small>/ " + list.length + " 台</small></div>" +
+            '<div class="sub">已停机 ' + stopped + " 台 · 共 " + list.length + " 个账号</div></div>" +
+          '<div class="stat"><div class="k">总流量</div><div class="v">' + (total ? used.toFixed(1) : "0") + "<small>/ " + (total || 0) + " GB</small></div>" +
+            '<div class="sub">整体使用率 ' + rate.toFixed(1) + "%</div></div>" +
+          '<div class="stat ' + lvl + '"><div class="k">' + (over ? "超阈值账号" : "流量水位") + '</div><div class="v">' + (over ? over + " 个" : rate.toFixed(1) + "%") + "</div>" +
+            '<div class="sub">告警阈值 ' + esc(list[0].threshold) + "%</div></div>" +
+          '<div class="stat"><div class="k">本月总消费</div><div class="v">' + (billed.length ? esc(fmtMoney(spent, cur)) : "—") + "</div>" +
+            '<div class="sub">' + esc(moneySub) + "</div></div>";
+        renderBudgetBanner(list, budget);
       }
 
       async function refreshAccount(id) {
@@ -3191,6 +3380,7 @@
         paintShutdownHint($("set-shutdown").value);
         $("set-keepalive").checked = !!d.keepAlive;
         $("set-billing").checked = !!d.enableBilling;
+        $("set-budget").value = d.monthlyBudget != null ? String(d.monthlyBudget) : "0";
         $("set-status-change-notify").checked = d.enableStatusChangeNotify !== false;
         $("set-timezone").value = d.timezone || "Asia/Shanghai";
         $("set-monitor").value = d.monitorInterval || 5;
@@ -3699,6 +3889,9 @@
         if (!(threshold >= 1 && threshold <= 100)) { toast("流量阈值需在 1–100 之间", "err"); return; }
         if (!(monitor >= 1 && monitor <= 1440)) { toast("监控间隔需在 1–1440 分钟之间", "err"); return; }
         if (!(apiInterval >= 60 && apiInterval <= 86400)) { toast("API 刷新间隔需在 60–86400 秒之间", "err"); return; }
+        // 预算允许小数（如 0.5 表示 $0.50），因此用 parseFloat 而非 parseInt
+        const budget = parseFloat($("set-budget").value || "0");
+        if (!(budget >= 0 && budget <= 1000000)) { toast("月费用预算需在 0–1000000 之间（0 表示不启用）", "err"); return; }
         const settings = {
           trafficThreshold: threshold,
           apiInterval: apiInterval,
@@ -3707,6 +3900,7 @@
           keepAlive: $("set-keepalive").checked,
           enableBilling: $("set-billing").checked,
           enableStatusChangeNotify: $("set-status-change-notify").checked,
+          monthlyBudget: budget,
           timezone: $("set-timezone").value.trim() || "Asia/Shanghai",
           monitorInterval: monitor,
         };
@@ -4014,7 +4208,7 @@
        * 每次改动前端后手动更新此值。作用：部署后强刷页面（Ctrl+F5）时看页脚即可
        * 确认浏览器加载的是哪个构建，用于区分「线上已更新但浏览器缓存了旧 JS」——
        * 这是「保存无效 / 新功能不见」类问题的第一排查步骤。 */
-      const APP_BUILD = "20261006-2017";
+      const APP_BUILD = "20261202-1830";
       try {
         const el = document.createElement("div");
         el.style.cssText = "text-align:center;color:var(--muted);font-size:11px;padding:12px 0;opacity:.7";

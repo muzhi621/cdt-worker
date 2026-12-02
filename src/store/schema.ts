@@ -257,6 +257,7 @@ const DEFAULT_SETTINGS_MAP: Record<SettingKey, [string, string]> = {
   enableScheduleMail: ['enable_schedule_mail', DEFAULT_CONFIG.enableScheduleMail ? '1' : '0'],
   logRetentionDays: ['log_retention_days', String(DEFAULT_CONFIG.logRetentionDays)],
   enableStatusChangeNotify: ['enable_status_change_notify', DEFAULT_CONFIG.enableStatusChangeNotify ? '1' : '0'],
+  monthlyBudget: ['monthly_budget', String(DEFAULT_CONFIG.monthlyBudget)],
 };
 
 // adminPasswordHash 已由 SettingKey 排除，DEFAULT_SETTINGS_MAP 不再含该占位键
