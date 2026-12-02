@@ -812,18 +812,25 @@ export async function flushOutbox(env: Env, config: store.Config): Promise<void>
     }
     const results = await deliverEvent(config.notifications as unknown as NotifyConfig, event);
     const failures = results.filter((r) => !r.ok);
+    const delivered = results.filter((r) => r.ok).map((r) => r.channel);
+    const tag = `[${event.title} · 账号#${event.accountId}]`;
     if (failures.length === 0) {
       await store.markOutboxSent(env, row.id);
-      // 投递留痕：日志页可核对"哪条通知发给了哪个账号"，排查漏发/串号
-      await store.addLog(env, 'info', `通知已投递 [${event.title} · 账号#${event.accountId}]`);
+      // 投递留痕：日志页可核对"哪条通知发给了哪个账号、走的哪些通道"，排查漏发/串号
+      await store.addLog(env, 'info', `通知已投递 ${tag} → ${delivered.join('、') || '无通道'}`);
       continue;
     }
     const detail = failures.map((f) => `${f.channel}: ${f.error}`).join('; ');
     const outcome = await store.markOutboxRetry(env, row.id, detail, 300, 24 * 3600);
     if (outcome === 'failed') {
-      await store.addLog(env, 'error', `通知发送失败已放弃(#${row.id}): ${detail}`);
+      await store.addLog(env, 'error', `通知发送失败已放弃(#${row.id}) ${tag}: ${detail}`);
+    } else if (delivered.length > 0) {
+      // 部分成功必须与「全失败」区分：用户要知道到底是"一条都没收到"还是"只差某个通道"。
+      // 注：outbox 是整条重投，重试时已成功通道可能再收一次（既有语义，改表结构属 C 区不动）。
+      await store.addLog(env, 'warning',
+        `通知部分通道失败 ${tag}（已送达 ${delivered.join('、')}；待重试 ${failures.map((f) => f.channel).join('、')}）: ${detail}`);
     } else {
-      await store.addLog(env, 'warning', `通知部分通道发送失败，5 分钟后重试: ${detail}`);
+      await store.addLog(env, 'warning', `通知全部通道失败，5 分钟后重试 ${tag}: ${detail}`);
     }
   }
 }

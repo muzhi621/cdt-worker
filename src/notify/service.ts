@@ -8,6 +8,14 @@ import { sendSmtpMail } from './smtp';
 // 整个周期就被拖长，外部触发方（GitHub Actions / cron-job.org）可能超时重试 → 重复执行。
 const NOTIFY_TIMEOUT_MS = 8000;
 
+// Telegram 官方上限 4096 字符，留出余量。超长会被直接 400 拒收，整条通知丢失。
+const TELEGRAM_MAX_CHARS = 4000;
+// 单轮内的尝试次数（含首次）。不在这里死磕：outbox 本身已有 5 分钟重试队列，
+// 单轮只看「一次快速重试」能否救回来，避免把监控周期拖长。
+const TELEGRAM_MAX_ATTEMPTS = 2;
+// 错误信息落库前的截断长度（避免超长响应体把 D1 行撑爆）
+const MAX_ERROR_CHARS = 300;
+
 export interface NotificationEvent {
   id: string;
   type: string;
@@ -55,22 +63,137 @@ function eventText(event: NotificationEvent): string {
   return text;
 }
 
-async function sendTelegram(config: NotifyConfig['telegram'], event: NotificationEvent, text: string): Promise<void> {
+/**
+ * 凭据脱敏（A7）。
+ *
+ * 为什么必须有：Telegram 的 bot token 直接写在请求 URL 的 `/bot<token>/sendMessage` 路径里，
+ * 而投递失败时我们会把 `err.message` 原样写进 `notification_outbox.error` —— 等于把 token
+ * 明文落库（D1 可被任何读到库的途径看到）。webhook 的 url 同理常带 `access_token`。
+ *
+ * 双层策略：
+ *   ① 按配置值精确替换（长度 ≥ 6 才替换，避免把 "1"、"on" 这类短值替换得满屏 ***）；
+ *   ② 正则兜底，覆盖「配置值已轮换 / 报错来自未加载配置的路径」的场景。
+ */
+export function redactSecrets(text: string, config?: NotifyConfig): string {
+  let out = String(text ?? '');
+  const secrets: string[] = [];
+  const push = (v: unknown) => {
+    const s = String(v ?? '').trim();
+    // 太短的值替换会造成大量误伤（如 chatId 里的纯数字片段），只替换有长度的密钥
+    if (s.length >= 6) secrets.push(s);
+  };
+  if (config) {
+    push(config.telegram?.token);
+    push(config.webhook?.url);
+    push(config.webhook?.secret);
+    push(config.serverchan?.sendKey);
+    push(config.pushplus?.token);
+    push(config.smtp?.password);
+  }
+  // 长值优先替换：避免短密钥先替换后把长密钥拆碎
+  for (const s of secrets.sort((a, b) => b.length - a.length)) out = out.split(s).join('***');
+  // ② Telegram bot token 形态：<bot_id>:<secret>（在 /bot 路径里最常见）
+  out = out.replace(/\/bot\d+:[A-Za-z0-9_-]+/g, '/bot***');
+  out = out.replace(/\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/g, '***');
+  // ② 常见密钥类查询参数 / 表单字段
+  out = out.replace(/([?&](?:access_token|token|sendkey|send_key|secret|password|key)=)[^&\s"']+/gi, '$1***');
+  return out.length > MAX_ERROR_CHARS ? `${out.slice(0, MAX_ERROR_CHARS)}…` : out;
+}
+
+/** 投递异常 → 可安全落库的短错误串（脱敏 + 截断） */
+function safeError(err: unknown, config: NotifyConfig): string {
+  const raw = (err as Error)?.message ?? String(err);
+  return redactSecrets(raw, config);
+}
+
+/**
+ * 按「行」截断（A8）。
+ *
+ * 不能按字符硬切：正文可能含 HTML 标签（Telegram parse_mode），切在标签中间会让
+ * 整条消息解析失败。按行累积，超限即停，并在末尾加省略提示。
+ * 极端情况（单行本身超限）退化为字符截断 —— 宁可难看，也要把消息发出去。
+ */
+export function truncateByLines(text: string, max: number): string {
+  const src = String(text ?? '');
+  if (src.length <= max) return src;
+  const out: string[] = [];
+  let len = 0;
+  for (const line of src.split('\n')) {
+    // +1 是换行符本身
+    if (len + line.length + 1 > max) break;
+    out.push(line);
+    len += line.length + 1;
+  }
+  if (out.length === 0) return `${src.slice(0, Math.max(0, max - 1))}…`;
+  return `${out.join('\n')}\n…（内容过长已截断）`;
+}
+
+/** 该 HTTP 状态是否值得在本轮内重试：限流与服务端错误可重试，4xx 参数/鉴权错误重试无意义 */
+function retriableStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function sendTelegram(
+  config: NotifyConfig['telegram'], event: NotificationEvent, text: string, html?: string,
+): Promise<void> {
   // 支持自定义 HTTPS 反代（proxyType === 'custom'），SOCKS5 已不支持
   let baseUrl = 'https://api.telegram.org';
   if (config.proxyType === 'custom' && config.proxyUrl) {
     baseUrl = config.proxyUrl.replace(/\/+$/, '');
   }
   const endpoint = `${baseUrl}/bot${config.token}/sendMessage`;
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ chat_id: config.chatId, text }),
-    signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
-  });
-  if (resp.status !== 200) {
-    throw new Error(`telegram HTTP ${resp.status}: ${await resp.text()}`);
+
+  // 单次 POST（带本轮内快速重试）。返回结构化结果而非抛错，
+  // 好让调用方区分「HTML 解析失败(400) 需降级」与「其它失败直接放弃」。
+  const post = async (bodyText: string, parseMode: string | null): Promise<{ ok: boolean; status: number; error: string }> => {
+    let lastStatus = 0;
+    let lastError = '';
+    for (let attempt = 1; attempt <= TELEGRAM_MAX_ATTEMPTS; attempt++) {
+      const form: Record<string, string> = {
+        chat_id: config.chatId,
+        text: bodyText,
+        disable_web_page_preview: 'true',
+      };
+      if (parseMode) form.parse_mode = parseMode;
+      let resp: Response;
+      try {
+        resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(form),
+          signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
+        });
+      } catch (err) {
+        lastStatus = 0;
+        lastError = `telegram 网络错误: ${(err as Error)?.message ?? String(err)}`;
+        if (attempt < TELEGRAM_MAX_ATTEMPTS) { await sleep(800); continue; }
+        break;
+      }
+      if (resp.status === 200) return { ok: true, status: 200, error: '' };
+      lastStatus = resp.status;
+      lastError = `telegram HTTP ${resp.status}: ${await resp.text().catch(() => '')}`;
+      // 4xx（限流 429 除外）重试无意义：token 错、chat_id 错、参数错都不会自愈
+      if (!retriableStatus(resp.status)) break;
+      if (attempt < TELEGRAM_MAX_ATTEMPTS) await sleep(800);
+    }
+    return { ok: false, status: lastStatus, error: lastError };
+  };
+
+  // 有 HTML 正文时优先发富文本；仅当 400（HTML 解析失败）才降级纯文本重发一次。
+  // 为什么按 400 降级：正文里的实例名/备注是用户自由输入，可能含 < > & 等未转义字符，
+  // 一旦 Telegram 的 HTML 解析器报错，整条告警就丢了 —— 降级纯文本至少保证送达。
+  const clippedHtml = html ? truncateByLines(html, TELEGRAM_MAX_CHARS) : '';
+  if (clippedHtml) {
+    const rich = await post(clippedHtml, 'HTML');
+    if (rich.ok) return;
+    if (rich.status !== 400) throw new Error(rich.error);
   }
+  const plain = await post(truncateByLines(text, TELEGRAM_MAX_CHARS), null);
+  if (!plain.ok) throw new Error(plain.error);
 }
 
 /** HMAC-SHA256 十六进制摘要：供 webhook 请求签名使用（P1-12） */
@@ -162,11 +285,14 @@ async function sendPushPlus(config: NotifyConfig['pushplus'], event: Notificatio
 }
 
 // SMTP 邮件
-async function sendSmtp(config: NotifyConfig['smtp'], event: NotificationEvent, text: string): Promise<void> {
+async function sendSmtp(
+  config: NotifyConfig['smtp'], event: NotificationEvent, text: string, emailHtml?: string,
+): Promise<void> {
   await sendSmtpMail(
     { host: config.host, port: Number(config.port) || 465, username: config.username, password: config.password, from: config.from || config.username, to: config.to },
     `CDT Monitor · ${event.title}`,
-    renderEmail(event, text),
+    // 有结构化邮件 HTML 时优先用，否则回落到「纯文本转段落」的旧渲染
+    emailHtml || renderEmail(event, text),
   );
 }
 
@@ -176,23 +302,38 @@ export interface ChannelResult {
   error?: string;
 }
 
+// 一份事件的多形态正文。三个字段分开是因为各通道的标记语法互不兼容：
+// Telegram 只认极小的标签子集（<b>/<i>/<code>/<pre>/<a>），邮件则需要完整 HTML 文档。
+export interface EventBodies {
+  /** 纯文本：Server酱 / PushPlus / Webhook，也是 Telegram 的降级形态 */
+  text?: string;
+  /** Telegram HTML（仅限 Telegram 支持的标签子集） */
+  telegramHtml?: string;
+  /** 邮件 HTML（完整文档） */
+  emailHtml?: string;
+}
+
 // 把事件发往所有已配置且启用的通道（only 指定时只发该通道），返回各通道结果（不抛错）
-export async function deliverEvent(config: NotifyConfig, event: NotificationEvent, only?: string): Promise<ChannelResult[]> {
+// bodies 不传时各通道只用纯文本（向后兼容旧调用）
+export async function deliverEvent(
+  config: NotifyConfig, event: NotificationEvent, only?: string, bodies?: EventBodies,
+): Promise<ChannelResult[]> {
   const channels = activeChannels(config);
   const results: ChannelResult[] = [];
   // 统一渲染一次正文：自定义模板（若有）→ 各通道共用
-  const text = renderTemplate(config.template?.body, event);
+  const text = bodies?.text ?? renderTemplate(config.template?.body, event);
   for (const channel of channels) {
     if (only && channel !== only) continue;
     try {
-      if (channel === 'telegram') await sendTelegram(config.telegram, event, text);
+      if (channel === 'telegram') await sendTelegram(config.telegram, event, text, bodies?.telegramHtml);
       else if (channel === 'webhook') await sendWebhook(config.webhook, event, text);
       else if (channel === 'serverchan') await sendServerChan(config.serverchan, event, text);
       else if (channel === 'pushplus') await sendPushPlus(config.pushplus, event, text);
-      else if (channel === 'smtp') await sendSmtp(config.smtp, event, text);
+      else if (channel === 'smtp') await sendSmtp(config.smtp, event, text, bodies?.emailHtml);
       results.push({ channel, ok: true });
     } catch (err) {
-      results.push({ channel, ok: false, error: String((err as Error).message ?? err) });
+      // 必须脱敏：错误串会落 D1（outbox.error），里面可能夹带 bot token / webhook url
+      results.push({ channel, ok: false, error: safeError(err, config) });
     }
   }
   return results;
