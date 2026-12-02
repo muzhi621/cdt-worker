@@ -146,6 +146,13 @@ describe('账号卡布局回归（防错位）', () => {
   it('旧的单行账单样式已移除（A3 已改为三列格）', () => {
     expect(HTML).not.toContain('.acct-bill');
   });
+
+  it('保活徽章有三态：关 / 开 / 待命（关机相位不再谎报「开」）', () => {
+    expect(HTML).toContain('.pill.kalive-idle');
+    expect(HTML).toContain('保活待命');
+    // 三态必须由后端 keepAliveActive 驱动，而不是只看开关
+    expect(HTML).toContain('a.keepAliveActive');
+  });
 });
 
 describe('renderBudgetBanner 预算横幅', () => {

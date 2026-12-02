@@ -397,6 +397,8 @@
     /* 账号级保活徽标：此前该状态不可见，账号保活被关闭时保活静默失效且日志无从察觉 */
     .pill.kalive-on { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); border-color: color-mix(in srgb, var(--success) 30%, transparent); }
     .pill.kalive-off { color: var(--muted); background: var(--surface-3); border-color: var(--border); }
+    /* 保活开着但当前不会执行（关机相位 / 运行窗口外）：用中性色，避免"绿=在保活"的误读 */
+    .pill.kalive-idle { color: var(--text-2); background: var(--surface-2); border: 1px dashed var(--border-strong); }
     .meter { height: 10px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
     .meter > i {
       display: block; height: 100%; border-radius: 999px;
@@ -2970,6 +2972,15 @@
             : "";
           // 地区 · 实例（AK 只放在 title 里，避免长串撑爆卡片标题行）
           const meta = (a.regionName || a.regionId || "-") + (a.instanceId ? " · " + a.instanceId : "");
+          // 保活三态（后端 keepAliveActive 已把「关机相位 / 运行窗口外」算进去）：
+          // 只看开关会得出「保活开」但引擎此刻根本不执行，与旁边的「循环关机」自相矛盾。
+          const kaCls = !a.keepAliveOn ? "kalive-off" : (a.keepAliveActive ? "kalive-on" : "kalive-idle");
+          const kaText = !a.keepAliveOn ? "保活关" : (a.keepAliveActive ? "保活开" : "保活待命");
+          const kaTitle = !a.keepAliveOn
+            ? "实例保活未开启：实例停止后不会自动启动（账号级开关，可在「配置」里开启）"
+            : (a.keepAliveActive
+              ? "保活已生效：实例在允许运行时段意外停止时会自动启动"
+              : "保活已开启，但当前处于关机相位 / 运行窗口外，此刻不会拉起实例");
           return '<article class="acct" style="animation-delay:' + (i * 40) + 'ms">' +
             '<div class="acct-top"><div style="flex:1;min-width:0">' +
             '<div class="acct-name" title="' + esc(a.name) + '">' + esc(a.name) + "</div>" +
@@ -2982,11 +2993,7 @@
             renderWindow(a) +
             '<div class="acct-foot">' +
             '<div class="acct-foot-meta"><span>阈值 ' + esc(a.threshold) + "% · 更新 " + fmtTime(a.updatedAt) + "</span>" +
-            '<span class="pill ' + (a.keepAliveOn ? "kalive-on" : "kalive-off") + '" title="' +
-              (a.keepAliveOn
-                ? "实例保活已开启：实例在允许运行时段意外停止时会自动启动"
-                : "实例保活未开启：实例停止后不会自动启动（账号级开关，可在「配置」里开启）") + '">保活' +
-              (a.keepAliveOn ? "开" : "关") + "</span></div>" +
+            '<span class="pill ' + kaCls + '" title="' + esc(kaTitle) + '">' + esc(kaText) + "</span></div>" +
             '<div class="acct-actions">' +
             '<button class="btn btn-ghost btn-sm" type="button" data-refresh="' + esc(a.id) + '">刷新</button>' +
             '<button class="btn btn-ghost btn-sm" type="button" data-start="' + esc(a.id) + '"' + (busy || running ? " disabled" : "") + ">开机</button>" +
@@ -4279,7 +4286,7 @@
        * 每次改动前端后手动更新此值。作用：部署后强刷页面（Ctrl+F5）时看页脚即可
        * 确认浏览器加载的是哪个构建，用于区分「线上已更新但浏览器缓存了旧 JS」——
        * 这是「保存无效 / 新功能不见」类问题的第一排查步骤。 */
-      const APP_BUILD = "20261202-1852";
+      const APP_BUILD = "20261202-1910";
       try {
         const el = document.createElement("div");
         el.style.cssText = "text-align:center;color:var(--muted);font-size:11px;padding:12px 0;opacity:.7";

@@ -80,6 +80,30 @@ export function scheduleWindow(account: Account): { start: string; stop: string 
   return { start: account.startTime || '08:00', stop: account.stopTime || '23:00' };
 }
 
+/**
+ * 保活是否处于「允许运行」时段。返回 `''` 表示允许，否则返回人类可读的拦截原因。
+ *
+ * 规则（与用户诉求一致：**只有该开机的状态才保活**）：
+ *  - 每日定时 → 落在 start~stop 运行窗口内；
+ *  - N 天循环 → 处于开机相位（且已过基准时间、参数合法）；
+ *  - 两种定时都没开 → 常开语义，任何时刻停止都该拉起。
+ *
+ * 为什么要抽成纯函数：这段判定原先只写在 processAccount 里，而 summary 展示
+ * 「保活开/关」时看不到窗口与相位，于是界面出现「循环关机 + 保活开」这种自相矛盾的组合
+ * ——用户据此以为保活会在关机相位把机器拉起来。判定与展示必须同源。
+ */
+export function keepAliveWindowReason(account: Account, hhmm: string, cycle: CyclePhase | null): string {
+  if (account.scheduleEnabled) {
+    const win = scheduleWindow(account);
+    return inTimeRange(hhmm, win.start, win.stop) ? '' : '当前不在运行窗口内';
+  }
+  if (account.cycleEnabled) {
+    if (!cycle || !cycle.started) return '循环参数未生效（基准时间未到或非法）';
+    return cycle.on ? '' : '当前处于循环关机相位';
+  }
+  return '';
+}
+
 function transient(status: string): boolean {
   return status === StatusStarting || status === StatusStopping || status === 'Pending' || status === StatusUnknown;
 }
@@ -452,16 +476,14 @@ export async function processAccount(
 
   // 保活：全局开关 AND 账号级开关（accounts.keep_alive 此前只写不读，属死字段）
   const keepAliveOn = isKeepAliveOn(config, account); // P2-1：与 summary/控制路径共用同一判定
-  const win = scheduleWindow(account);
   // 保活只在「定时/循环允许运行的时段」内生效：
   //   每日定时 → 落在 start~stop 运行窗口内；
   //   N 天循环 → 处于开机相位（且已过基准时间）。
   // 否则循环的关机相位会被保活反复拉起，导致启停互相打架。
-  const keepAliveWindowOk = account.scheduleEnabled
-    ? inTimeRange(hhmm, win.start, win.stop)
-    : account.cycleEnabled
-      ? !!cycle && cycle.started && cycle.on
-      : true;
+  // 判定收敛到 keepAliveWindowReason：summary 展示「保活是否真的会生效」用同一个函数，
+  // 避免界面说「保活开」而引擎在关机相位根本不执行。
+  const keepAlivePlanReason = keepAliveWindowReason(account, hhmm, cycle);
+  const keepAliveWindowOk = keepAlivePlanReason === '';
   // 保活可观测性：实例确已停止却没能启动，说明存在阻断因素，必须留痕。
   // 此前只有「保活启动成功」会写日志，而自定义变量恰恰想知道的是「为什么这次没保活」，
   // 结果整个跳过路径完全黑盒（定时时段外/阈值超限/与定时策略冲突都无声无息）。
@@ -474,7 +496,7 @@ export async function processAccount(
   if (keepAliveOn && status === StatusStopped) {
     const blockedReason = overThreshold ? `流量已达阈值（${percentage.toFixed(2)}%），跳过保活`
       : statusChangedBySchedule ? '本轮状态由定时策略变更，跳过保活避免冲突'
-        : !keepAliveWindowOk ? '当前不在实例定时规则允许的运行时段，跳过保活'
+        : !keepAliveWindowOk ? `${keepAlivePlanReason}，跳过保活`
           : ''; // 空串代表所有前置条件都满足（仅剩去抖键占用），属正常节流，不打扰
     if (blockedReason) {
       // 与监控触发时效同频分桶：把毫秒时间戳对齐到 monitorInterval 分钟一个格子。
@@ -781,17 +803,15 @@ function deriveStopReason(
 ): StopReason {
   if (status !== StatusStopped) return '';
   if (overThreshold) return 'threshold';
-  if (account.cycleEnabled) {
-    const phase = cyclePhase(
-      now, config.timezone, account.cycleAnchor, account.cycleDays, account.cycleStartOn !== false,
-    );
-    if (phase?.started && !phase.on) return 'cycle';
-  }
-  if (account.scheduleEnabled) {
-    const win = scheduleWindow(account);
-    const f = zoneFields(now, config.timezone);
-    const hhmm = `${String(f.hour).padStart(2, '0')}:${String(f.minute).padStart(2, '0')}`;
-    if (!inTimeRange(hhmm, win.start, win.stop)) return 'schedule';
+  const f = zoneFields(now, config.timezone);
+  const hhmm = `${String(f.hour).padStart(2, '0')}:${String(f.minute).padStart(2, '0')}`;
+  const phase = account.cycleEnabled
+    ? cyclePhase(now, config.timezone, account.cycleAnchor, account.cycleDays, account.cycleStartOn !== false)
+    : null;
+  // 复用保活/执行侧同一套「是否在允许运行时段」判定：这条规则只应存在一处，
+  // 否则会出现「界面说是定时停机、引擎按循环相位处理」这类无法自证的偏差。
+  if (keepAliveWindowReason(account, hhmm, phase) !== '') {
+    return account.scheduleEnabled ? 'schedule' : 'cycle';
   }
   return isKeepAliveOn(config, account) ? 'unexpected' : 'manual';
 }
@@ -823,6 +843,12 @@ export async function summary(env: Env) {
     // 否则用户人在东京看上海的实例，游标会偏 1~2 小时。由后端算好，前端只负责画。
     const zf = zoneFields(nowForView, config.timezone);
     const nowMinutes = zf.hour * 60 + zf.minute;
+    const hhmmNow = `${String(zf.hour).padStart(2, '0')}:${String(zf.minute).padStart(2, '0')}`;
+    // 保活此刻是否真的会执行：开关打开 **且** 当前处于允许运行时段。
+    // 二者分开下发，前端才不会在循环关机相位显示「保活开」误导用户。
+    const keepAliveOnAccount = isKeepAliveOn(config, account);
+    const keepAliveActive = keepAliveOnAccount
+      && keepAliveWindowReason(account, hhmmNow, phaseNow) === '';
     // 账户余额 / 本月消费：读账单缓存（未开启账单则为 null）
     let balance: number | null = null;
     let cost: number | null = null;
@@ -868,12 +894,14 @@ export async function summary(env: Env) {
       cyclePhaseDay: phaseNow?.started ? phaseNow.phaseDay : 0,
       // 保活开启时后端会拒绝手动关机（config.keepAlive && 账号级保活未关），
       // 前端据此禁用按钮并给出原因，避免"点了没反应"的困惑
-      keepAliveBlocked: isKeepAliveOn(config, account),
+      keepAliveBlocked: keepAliveOnAccount,
       // 保活对该账号是否真的生效（全局开关 AND 账号级未关）。
       // 账号级保活是「收窄」开关：全局开着、账号关掉时保活完全不执行，而上一版的跳过
       // 日志也卡在同一个条件上，于是整个「没保活」路径彻底静默——日志里既看不到保活启动，
       // 也看不到跳过原因，用户无法分辨「保活没开」还是「保活坏了」。必须在界面上显性化。
-      keepAliveOn: isKeepAliveOn(config, account),
+      keepAliveOn: keepAliveOnAccount,
+      // 此刻保活是否会真正拉起：开关开着但处于关机相位/窗口外时为 false。
+      keepAliveActive,
       balance,
       cost,
       currency,
