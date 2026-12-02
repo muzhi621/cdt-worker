@@ -366,11 +366,23 @@
       border-radius: var(--r-lg); padding: 18px; box-shadow: var(--shadow-sm);
       transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
       animation: rise var(--dur) var(--ease) both;
+      /* 纵向 flex + 底部 auto 推底：同排卡片内容多少不同（有的 meta 换行、有的没有）
+         时，操作区始终贴底对齐，不会出现「一张卡片按钮高、一张低」的错位 */
+      display: flex; flex-direction: column; min-width: 0;
     }
     .acct:hover { border-color: var(--border-strong); transform: translateY(-2px); }
-    .acct-top { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
-    .acct-name { font-size: 15.5px; font-weight: 650; word-break: break-all; }
-    .acct-meta { margin-top: 3px; font-size: 12.5px; color: var(--muted); font-family: var(--font-mono); }
+    .acct-top { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+    /* 标题区必须能收缩：否则长实例 ID 会把右侧状态徽章挤出卡片 */
+    .acct-top > div:first-child { flex: 1 1 auto; min-width: 0; }
+    /* 单行省略：实例 ID 长度不可控（i- 开头 20+ 字符），换行会让同类卡片高度不一致 */
+    .acct-name {
+      font-size: 15.5px; font-weight: 650;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .acct-meta {
+      margin-top: 3px; font-size: 12.5px; color: var(--muted); font-family: var(--font-mono);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
     .pill {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 3px 10px; border-radius: 999px;
@@ -400,21 +412,27 @@
       font-variant-numeric: tabular-nums;
     }
     .acct-stats b { font-size: 16px; color: var(--text); font-weight: 700; }
+    /* 卡片底部：阈值/更新时间一行 + 操作按钮一行。
+       原先是「阈值文本 + 保活徽章 + 4 个按钮」三块挤在同一行 flex 里，
+       320px 宽卡片放不下 → 按钮折成 2×2，看起来像错位。 */
     .acct-foot {
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+      margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
       font-size: 12px; color: var(--muted);
     }
-    .acct-bill {
-      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-      margin-top: 10px; font-size: 12.5px; color: var(--muted);
-      font-variant-numeric: tabular-nums;
+    .acct-foot-meta {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      min-width: 0;
     }
-    .acct-bill b { color: var(--text-2); font-weight: 650; }
-    .acct-bill .sep { color: var(--border-strong); }
+    .acct-foot-meta > span:first-child {
+      min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    /* 按钮等分四列：不会因为文案长度不同而宽窄不一，也不会中途换行 */
+    .acct-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+    .acct-actions .btn { min-width: 0; padding: 0 4px; }
 
-    /* 状态徽章组：主状态 + 停机原因（A1） */
-    .acct-pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    /* 状态徽章组：主状态 + 停机原因（A1）
+       不换行：换行会把标题行撑高，同排卡片的标题基线就对不齐了 */
+    .acct-pills { display: flex; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; flex: 0 0 auto; }
     /* 停机原因是「展示性」次级信息：比主状态淡一档，不抢视觉焦点 */
     .pill.reason { color: var(--text-2); background: var(--surface-3); border-color: var(--border); font-weight: 600; }
 
@@ -929,7 +947,6 @@
     @media (max-width: 560px) {
       .stats { grid-template-columns: 1fr; }
       .acct-cost { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .acct-foot { flex-wrap: wrap; }
     }
     @media (max-width: 720px) {
       .app { padding: 18px 14px calc(84px + env(safe-area-inset-bottom)); }
@@ -2955,28 +2972,29 @@
           const meta = (a.regionName || a.regionId || "-") + (a.instanceId ? " · " + a.instanceId : "");
           return '<article class="acct" style="animation-delay:' + (i * 40) + 'ms">' +
             '<div class="acct-top"><div style="flex:1;min-width:0">' +
-            '<div class="acct-name" title="AccessKey ID：' + esc(a.account || "-") + '">' + esc(a.name) + "</div>" +
-            '<div class="acct-meta">' + esc(meta) + "</div></div>" +
+            '<div class="acct-name" title="' + esc(a.name) + '">' + esc(a.name) + "</div>" +
+            '<div class="acct-meta" title="' + esc(meta + (a.account ? " · " + a.account : "")) + '">' + esc(meta) + "</div></div>" +
             '<div class="acct-pills"><span class="' + pillCls + '"><span class="led"></span>' + esc(a.status || "-") + "</span>" +
             reasonPill + "</div></div>" +
             '<div class="meter"><i class="' + lvl + '" style="width:' + width + '%"></i></div>' +
             '<div class="acct-stats"><span><b>' + esc(a.used) + "</b> / " + esc(a.total) + ' GB</span><span style="font-weight:600">' + pct.toFixed(1) + "%</span></div>" +
             renderCost(a) +
             renderWindow(a) +
-            '<div class="acct-foot"><span>阈值 ' + esc(a.threshold) + "% · 更新 " + fmtTime(a.updatedAt) + "</span>" +
+            '<div class="acct-foot">' +
+            '<div class="acct-foot-meta"><span>阈值 ' + esc(a.threshold) + "% · 更新 " + fmtTime(a.updatedAt) + "</span>" +
             '<span class="pill ' + (a.keepAliveOn ? "kalive-on" : "kalive-off") + '" title="' +
               (a.keepAliveOn
                 ? "实例保活已开启：实例在允许运行时段意外停止时会自动启动"
                 : "实例保活未开启：实例停止后不会自动启动（账号级开关，可在「配置」里开启）") + '">保活' +
-              (a.keepAliveOn ? "开" : "关") + "</span>" +
-            '<span style="display:flex;gap:6px;flex-wrap:wrap">' +
+              (a.keepAliveOn ? "开" : "关") + "</span></div>" +
+            '<div class="acct-actions">' +
             '<button class="btn btn-ghost btn-sm" type="button" data-refresh="' + esc(a.id) + '">刷新</button>' +
             '<button class="btn btn-ghost btn-sm" type="button" data-start="' + esc(a.id) + '"' + (busy || running ? " disabled" : "") + ">开机</button>" +
             '<button class="btn btn-ghost btn-sm" type="button" data-stop="' + esc(a.id) + '"' +
               (a.keepAliveBlocked ? ' disabled title="保活已开启，不允许手动关机；可在「账号 → 配置」里关闭该账号的实例保活"'
                 : ((busy || !running) ? " disabled" : "")) + ">关机</button>" +
             '<button class="btn btn-ghost btn-sm" type="button" data-config="' + esc(a.id) + '">配置</button>' +
-            "</span></div></article>";
+            "</div></div></article>";
         }).join("");
 
         box.querySelectorAll("[data-refresh]").forEach((b) => {
@@ -4261,7 +4279,7 @@
        * 每次改动前端后手动更新此值。作用：部署后强刷页面（Ctrl+F5）时看页脚即可
        * 确认浏览器加载的是哪个构建，用于区分「线上已更新但浏览器缓存了旧 JS」——
        * 这是「保存无效 / 新功能不见」类问题的第一排查步骤。 */
-      const APP_BUILD = "20261202-1845";
+      const APP_BUILD = "20261202-1852";
       try {
         const el = document.createElement("div");
         el.style.cssText = "text-align:center;color:var(--muted);font-size:11px;padding:12px 0;opacity:.7";

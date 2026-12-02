@@ -121,6 +121,33 @@ describe('renderCost 费用三列格', () => {
   });
 });
 
+describe('账号卡布局回归（防错位）', () => {
+  // 这三条锁的是「卡片底部不再挤成一行」：阈值文本 + 保活徽章 + 4 个按钮塞在同一个
+  // flex 行里时，320px 宽的卡片放不下 → 按钮折成 2×2，视觉上就是错位。
+  it('底部拆成「信息行 + 按钮行」两段', () => {
+    expect(HTML).toContain('class="acct-foot-meta"');
+    expect(HTML).toContain('class="acct-actions"');
+  });
+
+  it('按钮行是四等分网格（不会中途换行）', () => {
+    expect(HTML).toMatch(/\.acct-actions\s*\{[^}]*grid-template-columns:\s*repeat\(4/);
+  });
+
+  it('卡片是纵向 flex，底部用 margin-top:auto 贴底对齐', () => {
+    expect(HTML).toMatch(/\.acct\s*\{[^}]*flex-direction:\s*column/);
+    expect(HTML).toMatch(/\.acct-foot\s*\{[^}]*margin-top:\s*auto/);
+  });
+
+  it('标题与元信息单行省略（实例 ID 过长不再撑高卡片）', () => {
+    expect(HTML).toMatch(/\.acct-meta\s*\{[^}]*text-overflow:\s*ellipsis/);
+    expect(HTML).toMatch(/\.acct-name\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+
+  it('旧的单行账单样式已移除（A3 已改为三列格）', () => {
+    expect(HTML).not.toContain('.acct-bill');
+  });
+});
+
 describe('renderBudgetBanner 预算横幅', () => {
   it('未设预算（0）时不出现横幅', () => {
     const { ctx, bannerHost } = panelContext();
