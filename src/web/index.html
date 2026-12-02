@@ -1816,6 +1816,36 @@
             </div>
           </div>
 
+          <div class="section-title" style="margin-top:20px">事件通知</div>
+          <p class="card-desc" style="margin-bottom:10px">
+            只控制<b>是否推送</b>：关掉某类事件后，停机/保活/定时动作与日志照常执行，只是不再发消息。
+          </p>
+          <div class="form-grid">
+            <div class="field">
+              <label class="check" for="nt-ev-threshold">
+                <input type="checkbox" id="nt-ev-threshold" />
+                流量阈值告警（含阈值停机）
+              </label>
+            </div>
+            <div class="field">
+              <label class="check" for="nt-ev-keepalive">
+                <input type="checkbox" id="nt-ev-keepalive" />
+                保活启动（实例意外停止后被拉起）
+              </label>
+            </div>
+            <div class="field">
+              <label class="check" for="nt-ev-schedule">
+                <input type="checkbox" id="nt-ev-schedule" />
+                定时 / 循环开关机已执行
+              </label>
+            </div>
+            <div class="field">
+              <p class="hint" style="margin:0">
+                状态变化与手动开关机通知由「设置 → 状态变化通知」统一控制，不在此重复设开关。
+              </p>
+            </div>
+          </div>
+
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">
             <button class="btn btn-primary" type="button" id="save-notify" style="width:auto">保存通知配置</button>
           </div>
@@ -3385,7 +3415,7 @@
         $("set-timezone").value = d.timezone || "Asia/Shanghai";
         $("set-monitor").value = d.monitorInterval || 5;
         $("log-retention").value = d.logRetentionDays || 30;
-        fillNotifyForm(d.notifications || {});
+        fillNotifyForm(d);
         fillTestAccountOptions(d.accounts || []);
         loadTriggers();
         return d;
@@ -3792,8 +3822,14 @@
       });
 
       // 通知渠道表单：密钥字段脱敏回显，configured 标志显示「已配置」占位
-      function fillNotifyForm(n) {
+      // 入参是整个配置对象：事件开关是顶层 settings 键，不在 notifications 里
+      function fillNotifyForm(cfg) {
+        const n = cfg.notifications || {};
         const t = n.telegram || {}, w = n.webhook || {}, sc = n.serverchan || {}, pp = n.pushplus || {}, sm = n.smtp || {};
+        // 事件级开关：旧库缺键时按"保持既有行为"的默认值回显
+        $("nt-ev-threshold").checked = cfg.notifyOnThreshold !== false;
+        $("nt-ev-keepalive").checked = cfg.notifyOnKeepalive !== false;
+        $("nt-ev-schedule").checked = !!cfg.enableScheduleMail;
         $("nt-tg-enabled").checked = !!t.enabled;
         $("nt-tg-token").value = t.token || "";
         $("nt-tg-token").placeholder = t.tokenConfigured ? "已配置，留空保持不变" : "123456:ABC-DEF...";
@@ -3839,7 +3875,16 @@
       }
 
       $("save-notify").addEventListener("click", async () => {
-        const r = await apiJson("/api/v1/config", { method: "PUT", body: JSON.stringify({ notifications: collectNotifyForm() }) });
+        // 一次提交渠道配置 + 事件开关：分两次保存会出现「渠道改了、开关没存」的半成品状态
+        const r = await apiJson("/api/v1/config", {
+          method: "PUT",
+          body: JSON.stringify({
+            notifications: collectNotifyForm(),
+            notifyOnThreshold: $("nt-ev-threshold").checked,
+            notifyOnKeepalive: $("nt-ev-keepalive").checked,
+            enableScheduleMail: $("nt-ev-schedule").checked,
+          }),
+        });
         toast(r.ok ? "通知配置已保存" : errText(r.data), r.ok ? "ok" : "err");
       });
 
@@ -4208,7 +4253,7 @@
        * 每次改动前端后手动更新此值。作用：部署后强刷页面（Ctrl+F5）时看页脚即可
        * 确认浏览器加载的是哪个构建，用于区分「线上已更新但浏览器缓存了旧 JS」——
        * 这是「保存无效 / 新功能不见」类问题的第一排查步骤。 */
-      const APP_BUILD = "20261202-1830";
+      const APP_BUILD = "20261202-1845";
       try {
         const el = document.createElement("div");
         el.style.cssText = "text-align:center;color:var(--muted);font-size:11px;padding:12px 0;opacity:.7";

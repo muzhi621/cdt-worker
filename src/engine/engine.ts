@@ -84,6 +84,32 @@ function transient(status: string): boolean {
   return status === StatusStarting || status === StatusStopping || status === 'Pending' || status === StatusUnknown;
 }
 
+/** 事件类型标识（B1）：与 newEvent 的 type 入参保持一致 */
+export type NotifyEventType = 'threshold' | 'keepalive' | 'status' | 'manual_control' | 'schedule' | 'daily' | 'balance';
+
+/**
+ * 事件级通知开关（B1）：把「这类事件要不要发」收敛到一处判断。
+ *
+ * 为什么集中：散在各处写 `if`，新增事件时必然漏判，且与前端开关对不上号
+ * （前端加了勾选框、后端没读，用户会认为开关坏了）。
+ *
+ * 复用既有键的取舍：status / manual_control 共用 enableStatusChangeNotify，
+ * schedule 共用 enableScheduleMail —— 这两组在改造前就是同一语义，
+ * 再拆一个新键会造成「两个开关控制一件事」的漂移风险。
+ */
+export function shouldNotify(config: store.Config, type: NotifyEventType): boolean {
+  switch (type) {
+    case 'threshold': return config.notifyOnThreshold;
+    case 'keepalive': return config.notifyOnKeepalive;
+    case 'status': return config.enableStatusChangeNotify;
+    case 'manual_control': return config.enableStatusChangeNotify;
+    case 'schedule': return config.enableScheduleMail;
+    case 'daily': return config.notifyOnDaily;
+    case 'balance': return config.notifyOnBalance;
+    default: return true;
+  }
+}
+
 // 地域 ID → 中文名（用于通知变量「地区」）
 const REGION_NAMES: Record<string, string> = {
   'cn-hangzhou': '华东1（杭州）', 'cn-shanghai': '华东2（上海）', 'cn-beijing': '华北2（北京）',
@@ -289,18 +315,23 @@ export async function processAccount(
           await store.addLog(env, 'error', `阈值停机失败 [${accountTag(account)}]: ${err}`);
         }
       }
-      const vars = accountVars(account, config, {
-        traffic, status, percentage, now,
-        timezone: config.timezone,
-        ...(await peekBillingText()),
-      });
-      const event = newEvent('threshold', '流量阈值告警', `账号 ${accountTag(account)} 的流量使用率达到 ${percentage.toFixed(2)}%。`, account.id, {
-        ...vars,
-        '当前流量': `${traffic.toFixed(2)} GB`,
-        '设定阈值': `${config.trafficThreshold}%`,
-      });
-      await store.addOutbox(env, 'notify', event);
-      await store.addLog(env, 'warning', event.summary);
+      const summary = `账号 ${accountTag(account)} 的流量使用率达到 ${percentage.toFixed(2)}%。`;
+      // 关掉该事件的通知开关时，**止损动作与日志照常执行**：
+      // 开关管的是"要不要打扰我"，不是"要不要保护流量"。
+      if (shouldNotify(config, 'threshold')) {
+        const vars = accountVars(account, config, {
+          traffic, status, percentage, now,
+          timezone: config.timezone,
+          ...(await peekBillingText()),
+        });
+        const event = newEvent('threshold', '流量阈值告警', summary, account.id, {
+          ...vars,
+          '当前流量': `${traffic.toFixed(2)} GB`,
+          '设定阈值': `${config.trafficThreshold}%`,
+        });
+        await store.addOutbox(env, 'notify', event);
+      }
+      await store.addLog(env, 'warning', summary);
     }
   }
 
@@ -467,13 +498,15 @@ export async function processAccount(
         await store.updateRuntime(env, account.id, traffic, status, new Date().toISOString());
         actions.push('keepalive_start');
         await store.addLog(env, 'keepalive', `实例保活启动 [${accountTag(account)}]：检测到实例在允许运行时段意外停止，已发送启动指令。`);
-        const event = newEvent('keepalive', '实例保活启动', '检测到实例在允许运行时段意外停止，已发送启动指令。', account.id, {
-          ...accountVars(account, config, {
-            traffic, status, percentage, now,
-            timezone: config.timezone, ...(await peekBillingText()),
-          }),
-        });
-        await store.addOutbox(env, 'notify', event);
+        if (shouldNotify(config, 'keepalive')) {
+          const event = newEvent('keepalive', '实例保活启动', '检测到实例在允许运行时段意外停止，已发送启动指令。', account.id, {
+            ...accountVars(account, config, {
+              traffic, status, percentage, now,
+              timezone: config.timezone, ...(await peekBillingText()),
+            }),
+          });
+          await store.addOutbox(env, 'notify', event);
+        }
       } catch (err) {
         await store.deleteActionEvent(env, key);
         await store.addLog(env, 'error', `保活启动失败 [${accountTag(account)}]: ${err}`);
@@ -552,7 +585,7 @@ export async function processAccount(
   const stableChanged = statusChanged &&
     (status === StatusRunning || status === StatusStopped) &&
     !hasActionNotification;
-  if (stableChanged && config.enableStatusChangeNotify) {
+  if (stableChanged && shouldNotify(config, 'status')) {
     const title = status === StatusRunning ? '实例已启动' : '实例已停止';
     const summary = `账号 ${accountTag(account)} 的实例状态变为 ${status}。`;
     const event = newEvent('status', title, summary, account.id, {
@@ -623,7 +656,7 @@ async function executeScheduledAction(
   const status = action === 'start' ? StatusStarting : StatusStopping;
   await store.updateRuntime(env, account.id, account.trafficUsed, status, new Date().toISOString());
   await store.addLog(env, 'info', `执行定时${action === 'start' ? '开机' : '关机'} [${accountTag(account)}]`);
-  if (config.enableScheduleMail) {
+  if (shouldNotify(config, 'schedule')) {
     const event = newEvent('schedule', '定时任务已执行', `实例定时${action === 'start' ? '开机' : '关机'}指令已发送。`, account.id, {
       ...accountVars(account, config, {
         traffic: account.trafficUsed, status, percentage: usagePercent(account.trafficUsed, account.maxTraffic), now,
@@ -662,7 +695,7 @@ async function executeCycleAction(
   await store.updateRuntime(env, account.id, account.trafficUsed, status, new Date().toISOString());
   await store.addLog(env, 'info',
     `执行循环${action === 'start' ? '开机' : '关机'} [${accountTag(account)}]：周期每 ${account.cycleDays || 10} 天交替，相位起始 ${phase.boundaryDate}，第 ${phase.phaseDay} 天`);
-  if (config.enableScheduleMail) {
+  if (shouldNotify(config, 'schedule')) {
     const event = newEvent('schedule', '循环开关机已执行', `实例按「基准时间 + N 天循环」${action === 'start' ? '开机' : '关机'}指令已发送。`, account.id, {
       ...accountVars(account, config, {
         traffic: account.trafficUsed, status, percentage: usagePercent(account.trafficUsed, account.maxTraffic), now,
@@ -705,8 +738,8 @@ export async function control(
   await store.addLog(env, 'audit', message);
 
   // 手动控制通知：用户在前台或 API 触发开关机后，立即收到一条确认通知。
-  // 复用 enableStatusChangeNotify 开关；未开启时仅保留 audit 日志。
-  if (config.enableStatusChangeNotify) {
+  // 复用 enableStatusChangeNotify 开关（与状态变化通知同源）；未开启时仅保留 audit 日志。
+  if (shouldNotify(config, 'manual_control')) {
     const title = action === 'start' ? '手动开机已执行' : '手动关机已执行';
     const summary = `账号 ${accountTag(account)} 的${source}控制指令已发送：${action === 'start' ? '开机' : '关机'}。`;
     const event = newEvent('manual_control', title, summary, account.id, {

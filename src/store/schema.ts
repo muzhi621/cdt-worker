@@ -257,6 +257,10 @@ const DEFAULT_SETTINGS_MAP: Record<SettingKey, [string, string]> = {
   enableScheduleMail: ['enable_schedule_mail', DEFAULT_CONFIG.enableScheduleMail ? '1' : '0'],
   logRetentionDays: ['log_retention_days', String(DEFAULT_CONFIG.logRetentionDays)],
   enableStatusChangeNotify: ['enable_status_change_notify', DEFAULT_CONFIG.enableStatusChangeNotify ? '1' : '0'],
+  notifyOnThreshold: ['notify_on_threshold', DEFAULT_CONFIG.notifyOnThreshold ? '1' : '0'],
+  notifyOnKeepalive: ['notify_on_keepalive', DEFAULT_CONFIG.notifyOnKeepalive ? '1' : '0'],
+  notifyOnDaily: ['notify_on_daily', DEFAULT_CONFIG.notifyOnDaily ? '1' : '0'],
+  notifyOnBalance: ['notify_on_balance', DEFAULT_CONFIG.notifyOnBalance ? '1' : '0'],
   monthlyBudget: ['monthly_budget', String(DEFAULT_CONFIG.monthlyBudget)],
 };
 

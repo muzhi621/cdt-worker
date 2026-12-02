@@ -442,6 +442,10 @@ async function getConfig(ctx: Context): Promise<Response> {
     enableBilling: config.enableBilling,
     enableScheduleMail: config.enableScheduleMail,
     enableStatusChangeNotify: config.enableStatusChangeNotify,
+    notifyOnThreshold: config.notifyOnThreshold,
+    notifyOnKeepalive: config.notifyOnKeepalive,
+    notifyOnDaily: config.notifyOnDaily,
+    notifyOnBalance: config.notifyOnBalance,
     monthlyBudget: config.monthlyBudget,
     logRetentionDays: config.logRetentionDays,
     // 每个通道用空对象兜底：即使 D1 里的旧配置缺某个通道键也不会抛错
@@ -584,6 +588,10 @@ async function saveConfig(ctx: Context): Promise<Response> {
     ['enable_billing', b.enableBilling, b.enableBilling ? '1' : '0'],
     ['enable_schedule_mail', b.enableScheduleMail, b.enableScheduleMail ? '1' : '0'],
     ['enable_status_change_notify', b.enableStatusChangeNotify, b.enableStatusChangeNotify ? '1' : '0'],
+    ['notify_on_threshold', b.notifyOnThreshold, b.notifyOnThreshold ? '1' : '0'],
+    ['notify_on_keepalive', b.notifyOnKeepalive, b.notifyOnKeepalive ? '1' : '0'],
+    ['notify_on_daily', b.notifyOnDaily, b.notifyOnDaily ? '1' : '0'],
+    ['notify_on_balance', b.notifyOnBalance, b.notifyOnBalance ? '1' : '0'],
   ];
   const settings: [string, string][] = [];
   for (const [key, present, value] of optionalSettings) {

@@ -87,6 +87,18 @@ export interface Config {
   enableBilling: boolean;
   enableScheduleMail: boolean;
   enableStatusChangeNotify: boolean; // 实例状态 Running <-> Stopped 变化时发送通知
+  /**
+   * 事件级通知开关（B1）。
+   *
+   * 设计取舍：**只为「原本没有开关」的事件新增键**。
+   *  status / manual_control 复用 enableStatusChangeNotify，schedule 复用 enableScheduleMail ——
+   *  给同一件事建两个开关，界面上一定会出现「A 开 B 关到底发不发」的争论，
+   *  历史上 enable_status_change_notify 就吃过只在 DEFAULT_CONFIG 里写一份的亏。
+   */
+  notifyOnThreshold: boolean; // 流量阈值告警（默认开，与历史行为一致）
+  notifyOnKeepalive: boolean; // 保活启动（默认开，与历史行为一致）
+  notifyOnDaily: boolean; // 每日汇总日报（新增事件，默认关）
+  notifyOnBalance: boolean; // 余额不足告警（新增事件，默认关）
   monthlyBudget: number; // 本月费用预算（0 = 不启用），仅用于面板超支预警，不触发停机
   logRetentionDays: number; // 日志保留天数，超期自动清理
   notifications: {
@@ -114,6 +126,12 @@ export const DEFAULT_CONFIG: Config = {
   enableBilling: true,
   enableScheduleMail: false,
   enableStatusChangeNotify: true,
+  // 前两项默认开：与改造前的「无条件发送」保持一致，升级后行为不变。
+  // 后两项是新增事件，默认关，不开即零行为变化。
+  notifyOnThreshold: true,
+  notifyOnKeepalive: true,
+  notifyOnDaily: false,
+  notifyOnBalance: false,
   monthlyBudget: 0,
   logRetentionDays: 30,
   notifications: {
@@ -368,6 +386,13 @@ export async function getConfig(env: Env): Promise<Config> {
   cfg.enableStatusChangeNotify = map.has('enable_status_change_notify')
     ? map.get('enable_status_change_notify') === '1'
     : DEFAULT_CONFIG.enableStatusChangeNotify;
+  // 事件级开关：缺键时回落 DEFAULT_CONFIG（旧库升级后不会因为缺键把阈值告警静默关掉）
+  const readBool = (key: string, fallback: boolean) =>
+    map.has(key) ? map.get(key) === '1' : fallback;
+  cfg.notifyOnThreshold = readBool('notify_on_threshold', DEFAULT_CONFIG.notifyOnThreshold);
+  cfg.notifyOnKeepalive = readBool('notify_on_keepalive', DEFAULT_CONFIG.notifyOnKeepalive);
+  cfg.notifyOnDaily = readBool('notify_on_daily', DEFAULT_CONFIG.notifyOnDaily);
+  cfg.notifyOnBalance = readBool('notify_on_balance', DEFAULT_CONFIG.notifyOnBalance);
   // 预算只做展示预警：允许 0（表示不启用），不允许负数（负数会让「any cost > 0」恒为超支）。
   // 不能用 clampInt：它 Math.round 到整数，会把 0.50 变成 1。
   cfg.monthlyBudget = (() => {
